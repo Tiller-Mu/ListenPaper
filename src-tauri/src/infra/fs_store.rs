@@ -13,27 +13,28 @@ use crate::{
 
 pub const PORTABLE_DATA_DIR: &str = "data";
 pub const SETTINGS_FILE: &str = "settings.json";
-pub const PROJECTS_DIR: &str = "projects";
 pub const ORIGINAL_DIR: &str = "original";
 pub const AUDIO_DIR: &str = "audio";
 pub const MARKDOWN_FILE: &str = "document.md";
 pub const CHAPTERS_FILE: &str = "chapters.json";
 
-pub fn app_data_dir(_app: &tauri::AppHandle) -> AppResult<PathBuf> {
-    portable_data_dir()
+pub fn app_dir() -> AppResult<PathBuf> {
+    app_dir_for_exe(&std::env::current_exe().map_err(|error| AppError::AppDir(error.to_string()))?)
 }
 
 pub fn portable_data_dir() -> AppResult<PathBuf> {
-    let exe_path = std::env::current_exe().map_err(|error| AppError::AppDir(error.to_string()))?;
-    let app_dir = exe_path
-        .parent()
-        .ok_or_else(|| AppError::AppDir("无法确定应用程序所在目录".to_string()))?;
+    Ok(app_dir()?.join(PORTABLE_DATA_DIR))
+}
 
-    Ok(app_dir.join(PORTABLE_DATA_DIR))
+fn app_dir_for_exe(exe_path: &Path) -> AppResult<PathBuf> {
+    exe_path
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| AppError::AppDir("无法确定应用程序所在目录".to_string()))
 }
 
 pub fn default_workspace_dir(_app: &tauri::AppHandle) -> AppResult<PathBuf> {
-    Ok(portable_data_dir()?.join(PROJECTS_DIR))
+    portable_data_dir()
 }
 
 pub fn ensure_dir(path: &Path) -> AppResult<()> {
@@ -42,7 +43,8 @@ pub fn ensure_dir(path: &Path) -> AppResult<()> {
 }
 
 pub fn settings_path(app: &tauri::AppHandle) -> AppResult<PathBuf> {
-    Ok(app_data_dir(app)?.join(SETTINGS_FILE))
+    let _ = app;
+    Ok(app_dir()?.join(SETTINGS_FILE))
 }
 
 pub fn read_settings(app: &tauri::AppHandle) -> AppResult<AppSettings> {
@@ -65,8 +67,10 @@ pub fn read_settings(app: &tauri::AppHandle) -> AppResult<AppSettings> {
 }
 
 pub fn write_settings(app: &tauri::AppHandle, settings: &AppSettings) -> AppResult<()> {
-    let dir = app_data_dir(app)?;
-    ensure_dir(&dir)?;
+    let dir = {
+        let _ = app;
+        app_dir()?
+    };
     ensure_dir(Path::new(&settings.workspace_dir))?;
     let text = serde_json::to_string_pretty(settings)?;
     fs::write(dir.join(SETTINGS_FILE), text)?;
@@ -252,6 +256,26 @@ mod tests {
         assert_eq!(
             safe_audio_file_name(0, "Introduction", "mp3"),
             "001_Introduction.mp3"
+        );
+    }
+
+    #[test]
+    fn defaults_workspace_to_exe_data_dir() {
+        let app_dir =
+            app_dir_for_exe(Path::new(r"D:\Apps\ListenPaper\ListenPaper.exe")).expect("app dir");
+        let data_dir = app_dir.join(PORTABLE_DATA_DIR);
+
+        assert_eq!(data_dir, PathBuf::from(r"D:\Apps\ListenPaper\data"));
+    }
+
+    #[test]
+    fn keeps_settings_next_to_exe() {
+        let app_dir =
+            app_dir_for_exe(Path::new(r"D:\Apps\ListenPaper\ListenPaper.exe")).expect("app dir");
+
+        assert_eq!(
+            app_dir.join(SETTINGS_FILE),
+            PathBuf::from(r"D:\Apps\ListenPaper\settings.json")
         );
     }
 }

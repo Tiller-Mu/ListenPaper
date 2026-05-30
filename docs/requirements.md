@@ -92,29 +92,28 @@ This is an English paragraph.
 
 ## 3. 项目目录规范
 
-应用维护一个本地工作区目录。默认工作区位于应用可执行文件所在目录的 `data/projects/` 下，符合绿色软件的便携目录结构。每个导入文档生成一个项目目录，目录名使用用户选择文件名去掉扩展名后的名称。
+应用维护一个本地工作区目录。默认工作区就是应用可执行文件所在目录的 `data/`，符合绿色软件的便携目录结构。`data/` 只放项目产物；`settings.json` 放在应用可执行文件同级目录。不在外部目录写配置或索引文件。每个导入文档生成一个项目目录，目录名使用用户选择文件名去掉扩展名后的名称。
 
 示例：
 
 ```text
 应用目录/
+  settings.json
   data/
-    settings.json
-    projects/
-      Transformer/
-        original/
-          Transformer.pdf
-        document.md
-        chapters.json
-        audio/
-          001_Introduction.mp3
-          002_Method.mp3
+    Transformer/
+      original/
+        Transformer.pdf
+      document.md
+      chapters.json
+      audio/
+        001_Introduction.mp3
+        002_Method.mp3
 ```
 
 简化表示：
 
 ```text
-data/projects/
+data/
   Transformer/
     original/
       Transformer.pdf
@@ -187,8 +186,7 @@ audio/
 
 ```text
 应用目录/
-  data/
-    settings.json
+  settings.json
 ```
 
 设置内容包括：

@@ -571,9 +571,11 @@ async function openProject(projectDir: string) {
 }
 
 async function pickWorkspace() {
+  const defaultPath = state.settings?.workspaceDir.trim();
   const selected = await open({
     multiple: false,
     directory: true,
+    ...(defaultPath ? { defaultPath } : {}),
   });
 
   if (!state.settings || typeof selected !== "string") return;

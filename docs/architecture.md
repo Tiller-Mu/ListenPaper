@@ -6,7 +6,7 @@ ListenPaper 第一版采用 Tauri + Rust + Web 前端架构。Rust 后端负责�
 
 设计目标：
 
-- 绿色软件优先：默认配置和项目数据落在应用可执行文件所在目录的 `data/` 下。
+- 绿色软件优先：默认项目产物落在应用可执行文件所在目录的 `data/` 下，`settings.json` 放在可执行文件同级目录。
 - 单文件流程优先：一次只处理一个 DOCX 或 PDF。
 - 草稿优先：自动解析只生成初稿，最终内容以用户编辑的 `chapters.json` 为准。
 - 引擎可扩展：第一版只实现 Edge TTS，但保留 Azure、讯飞等引擎配置和接口扩展点。
@@ -259,16 +259,15 @@ MVP 可以先做同步 command，等真实合成耗时确认后再改成任务�
 ```text
 app-data/
 应用目录/
+  settings.json
   data/
-    settings.json
-    projects/
-      Transformer/
-        original/
-          Transformer.pdf
-        document.md
-        chapters.json
-        audio/
-          001_Introduction.mp3
+    Transformer/
+      original/
+        Transformer.pdf
+      document.md
+      chapters.json
+      audio/
+        001_Introduction.mp3
 ```
 
 扫描规则：
