@@ -9,9 +9,8 @@ use crate::{
     infra::{
         convert_docx_to_markdown, convert_pdf_to_markdown, copy_original_file,
         create_chapters_draft, create_project_dirs, dated_project_name_from_source, log_info,
-        normalize_imported_markdown, open_project, path_to_string, project_name_from_source,
-        read_chapters, read_settings, scan_projects, write_chapters, write_markdown, CHAPTERS_FILE,
-        MARKDOWN_FILE, ORIGINAL_DIR,
+        open_project, path_to_string, project_name_from_source, read_chapters, read_settings,
+        scan_projects, write_chapters, write_markdown, CHAPTERS_FILE, MARKDOWN_FILE, ORIGINAL_DIR,
     },
 };
 
@@ -177,9 +176,7 @@ fn convert_source_to_markdown(source_path: &Path) -> AppResult<String> {
         .unwrap_or_default();
 
     match extension.as_str() {
-        "docx" => Ok(normalize_imported_markdown(&convert_docx_to_markdown(
-            source_path,
-        )?)),
+        "docx" => convert_docx_to_markdown(source_path),
         "pdf" => convert_pdf_to_markdown(source_path),
         _ => Err(AppError::UnsupportedFileType(extension)),
     }

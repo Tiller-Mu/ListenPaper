@@ -510,6 +510,12 @@ textarea {
   line-height: 1.55;
 }
 
+.chapter-content-input {
+  min-height: 0;
+  overflow: hidden;
+  resize: none;
+}
+
 .preview-text {
   min-height: 86px;
 }

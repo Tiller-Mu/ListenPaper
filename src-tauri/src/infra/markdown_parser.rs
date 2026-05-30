@@ -9,6 +9,9 @@ use crate::{
 
 use std::path::Path;
 
+const MIN_ENGLISH_PARAGRAPH_ASCII_CHARS: usize = 40;
+const MAX_ENGLISH_PARAGRAPH_CJK_CHARS: usize = 2;
+
 struct MutableChapter {
     title: String,
     paragraphs: Vec<String>,
@@ -17,6 +20,11 @@ struct MutableChapter {
 struct ListContext {
     next_ordered_number: Option<u64>,
     current_ordered_number: Option<u64>,
+}
+
+struct ParagraphCandidate {
+    ordered_number: Option<u64>,
+    text: String,
 }
 
 enum MarkdownBlock {
@@ -37,7 +45,8 @@ pub fn create_chapters_draft(
     keep_leading_number: bool,
 ) -> AppResult<ChaptersDraft> {
     let now = now_string();
-    let chapters = extract_english_chapters(markdown, keep_leading_number, &now);
+    let extraction_markdown = markdown_for_extraction(source_path, markdown);
+    let chapters = extract_english_chapters(&extraction_markdown, keep_leading_number, &now);
 
     Ok(ChaptersDraft {
         source_path: source_path.to_string_lossy().to_string(),
@@ -48,6 +57,19 @@ pub fn create_chapters_draft(
         updated_at: now,
         chapters,
     })
+}
+
+fn markdown_for_extraction(source_path: &Path, markdown: &str) -> String {
+    let extension = source_path
+        .extension()
+        .map(|extension| extension.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+
+    match extension.as_str() {
+        "docx" => normalize_imported_markdown(markdown),
+        "pdf" => normalize_pdf_markdown_for_extraction(markdown),
+        _ => markdown.to_string(),
+    }
 }
 
 pub fn extract_english_chapters(
@@ -127,7 +149,7 @@ pub fn extract_english_chapters(
             Event::Html(html) | Event::InlineHtml(html) => {
                 append_block_text(&mut block, &strip_html_tags(&html));
             }
-            Event::SoftBreak | Event::HardBreak => append_block_text(&mut block, " "),
+            Event::SoftBreak | Event::HardBreak => append_block_text(&mut block, "\n"),
             _ => {}
         }
     }
@@ -239,32 +261,49 @@ fn flush_parsed_paragraph(
         });
     }
 
-    let paragraph = normalize_spaces(paragraph);
-    if !is_english_like_paragraph(&paragraph) {
-        return;
+    for candidate in paragraph_candidates(paragraph, ordered_number) {
+        if !is_english_like_paragraph(&candidate.text) {
+            continue;
+        }
+
+        let normalized = if keep_leading_number {
+            match candidate.ordered_number {
+                Some(number) => format!("{number}. {}", candidate.text),
+                None => candidate.text,
+            }
+        } else {
+            strip_leading_number_marker(&candidate.text)
+        };
+
+        if !normalized.is_empty() {
+            if let Some(chapter) = chapters.last_mut() {
+                chapter.paragraphs.push(normalized);
+            }
+        }
+    }
+}
+
+fn trim_leading_list_marker(line: &str) -> &str {
+    let trimmed = line.trim_start();
+    let trimmed = trimmed
+        .strip_prefix('•')
+        .or_else(|| trimmed.strip_prefix('·'))
+        .or_else(|| trimmed.strip_prefix('-'))
+        .unwrap_or(trimmed)
+        .trim_start();
+
+    if let Some(rest) = trimmed.strip_prefix("o ") {
+        return rest.trim_start();
     }
 
-    let normalized = if keep_leading_number {
-        match ordered_number {
-            Some(number) => format!("{number}. {paragraph}"),
-            None => paragraph,
-        }
-    } else {
-        strip_leading_number_marker(&paragraph)
-    };
-
-    if !normalized.is_empty() {
-        if let Some(chapter) = chapters.last_mut() {
-            chapter.paragraphs.push(normalized);
-        }
-    }
+    trimmed
 }
 
 pub fn normalize_imported_markdown(markdown: &str) -> String {
     let mut normalized = Vec::new();
     let mut saw_top_heading = false;
 
-    for line in markdown.lines() {
+    for line in split_logical_lines(markdown) {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             normalized.push(String::new());
@@ -317,6 +356,39 @@ pub fn normalize_imported_markdown(markdown: &str) -> String {
     collapse_blank_lines(normalized).join("\n")
 }
 
+fn normalize_pdf_markdown_for_extraction(markdown: &str) -> String {
+    let mut normalized = Vec::new();
+
+    for line in split_logical_lines(markdown) {
+        let trimmed = line.trim();
+        if is_liteparse_page_header(trimmed) || is_standalone_page_number(trimmed) {
+            continue;
+        }
+
+        normalized.push(trimmed.to_string());
+    }
+
+    collapse_blank_lines(normalized).join("\n")
+}
+
+fn is_liteparse_page_header(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix("--- Page ") else {
+        return false;
+    };
+    let Some(page_number) = rest.strip_suffix(" ---") else {
+        return false;
+    };
+
+    !page_number.is_empty()
+        && page_number
+            .chars()
+            .all(|character| character.is_ascii_digit())
+}
+
+fn is_standalone_page_number(line: &str) -> bool {
+    !line.is_empty() && line.len() <= 4 && line.chars().all(|character| character.is_ascii_digit())
+}
+
 fn parse_heading_parts(line: &str) -> Option<(usize, &str)> {
     let marker_count = line
         .chars()
@@ -336,7 +408,7 @@ fn parse_heading_parts(line: &str) -> Option<(usize, &str)> {
 }
 
 fn clean_inline_markdown_text(text: &str) -> String {
-    text.replace("**", "").replace("__", "")
+    text.replace('*', "").replace("__", "")
 }
 
 fn is_bold_only_line(line: &str) -> bool {
@@ -458,8 +530,15 @@ fn normalize_spaces(text: &str) -> String {
 }
 
 pub fn is_english_like_paragraph(paragraph: &str) -> bool {
-    let trimmed = paragraph.trim();
-    if trimmed.is_empty() || is_cjk_wrapped(trimmed) {
+    let trimmed = strip_leading_cjk_label(paragraph.trim()).trim();
+    if trimmed.is_empty()
+        || is_cjk_wrapped(trimmed)
+        || trimmed
+            .chars()
+            .filter(|character| is_cjk_character(*character))
+            .count()
+            > MAX_ENGLISH_PARAGRAPH_CJK_CHARS
+    {
         return false;
     }
 
@@ -479,6 +558,9 @@ pub fn is_english_like_paragraph(paragraph: &str) -> bool {
         .iter()
         .filter(|character| character.is_ascii())
         .count();
+    if ascii_count < MIN_ENGLISH_PARAGRAPH_ASCII_CHARS {
+        return false;
+    }
 
     ascii_count * 4 > meaningful_chars.len() * 3
 }
@@ -556,6 +638,98 @@ pub fn strip_leading_number_marker(paragraph: &str) -> String {
     trimmed.to_string()
 }
 
+fn paragraph_candidates(paragraph: &str, ordered_number: Option<u64>) -> Vec<ParagraphCandidate> {
+    split_logical_lines(paragraph)
+        .filter_map(|line| paragraph_candidate_from_line(line, ordered_number))
+        .collect()
+}
+
+fn paragraph_candidate_from_line(
+    line: &str,
+    ordered_number: Option<u64>,
+) -> Option<ParagraphCandidate> {
+    let line = normalize_spaces(&clean_inline_markdown_text(&decode_basic_entities(
+        &strip_html_tags(line),
+    )));
+    let (line_number, text) = strip_leading_number_marker_with_value(&line);
+    let text = strip_leading_cjk_label(text).trim();
+
+    (!text.is_empty()).then(|| ParagraphCandidate {
+        ordered_number: line_number.or(ordered_number),
+        text: text.to_string(),
+    })
+}
+
+fn strip_leading_cjk_label(text: &str) -> &str {
+    let text = trim_leading_list_marker(text);
+
+    for separator in [':', '：'] {
+        if let Some(index) = text.find(separator) {
+            let label = text[..index].trim();
+            let rest = text[index + separator.len_utf8()..].trim_start();
+            if !label.is_empty()
+                && !rest.is_empty()
+                && label.chars().count() <= 8
+                && label.chars().any(is_cjk_character)
+            {
+                return rest;
+            }
+        }
+    }
+
+    text
+}
+
+fn strip_leading_number_marker_with_value(text: &str) -> (Option<u64>, &str) {
+    let text = text.trim();
+    if let Some(rest) = text.strip_prefix('(') {
+        if let Some(close_index) = rest.find(')') {
+            let number_text = &rest[..close_index];
+            let after_marker = rest[close_index + 1..].trim_start();
+            if let Ok(number) = number_text.parse::<u64>() {
+                return (Some(number), after_marker);
+            }
+        }
+    }
+
+    let mut digit_end = 0;
+    for (index, character) in text.char_indices() {
+        if !character.is_ascii_digit() {
+            break;
+        }
+        digit_end = index + character.len_utf8();
+    }
+
+    if digit_end == 0 {
+        return (None, text);
+    }
+
+    let number = text[..digit_end].parse::<u64>().ok();
+    let rest = text[digit_end..].trim_start();
+    let rest = match rest.chars().next() {
+        Some('.' | '．' | ')' | '）' | '-' | '－' | '、') => {
+            let marker_len = rest.chars().next().map(char::len_utf8).unwrap_or_default();
+            rest[marker_len..].trim_start()
+        }
+        _ => return (None, text),
+    };
+
+    if rest
+        .chars()
+        .next()
+        .map(|character| character.is_ascii_alphabetic() || is_cjk_character(character))
+        .unwrap_or(false)
+    {
+        (number, rest)
+    } else {
+        (None, text)
+    }
+}
+
+fn split_logical_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|character| matches!(character, '\r' | '\n'))
+}
+
 fn strip_parenthesized_number(text: &str) -> Option<&str> {
     let rest = text.strip_prefix('(')?;
     let close_index = rest.find(')')?;
@@ -621,27 +795,34 @@ mod tests {
 
 这是中文段落。
 
-1. This is an English paragraph.
+1. This is an English paragraph with enough context to become a useful listening unit.
 
 ## Chapter 2
 
-This paragraph contains E = mc^2.
+This paragraph contains E = mc^2 and explains the idea with enough surrounding English words.
 "#;
 
         let chapters = extract_english_chapters(markdown, false, "now");
 
         assert_eq!(chapters.len(), 2);
         assert_eq!(chapters[0].title, "Chapter 1");
-        assert_eq!(chapters[0].content, "This is an English paragraph.");
+        assert_eq!(
+            chapters[0].content,
+            "This is an English paragraph with enough context to become a useful listening unit."
+        );
         assert_eq!(chapters[1].title, "Chapter 2");
     }
 
     #[test]
     fn keeps_leading_number_when_enabled() {
-        let markdown = "# Chapter\n\n1. Keep this marker.";
+        let markdown =
+            "# Chapter\n\n1. Keep this marker because it identifies the original sentence order.";
         let chapters = extract_english_chapters(markdown, true, "now");
 
-        assert_eq!(chapters[0].content, "1. Keep this marker.");
+        assert_eq!(
+            chapters[0].content,
+            "1. Keep this marker because it identifies the original sentence order."
+        );
     }
 
     #[test]
@@ -658,20 +839,20 @@ This paragraph contains E = mc^2.
 
     #[test]
     fn keeps_circled_leading_number_when_enabled() {
-        let markdown = "⓫ Instead of thinking about the task, use data.";
+        let markdown = "⓫ Instead of thinking about the task, use data from similar experiences so your plan stays realistic and useful.";
 
         let chapters = extract_english_chapters(markdown, true, "now");
 
         assert_eq!(
             chapters[0].content,
-            "⓫ Instead of thinking about the task, use data."
+            "⓫ Instead of thinking about the task, use data from similar experiences so your plan stays realistic and useful."
         );
     }
 
     #[test]
-    fn accepts_english_paragraph_with_chinese_source_prefix() {
+    fn accepts_long_english_paragraph() {
         assert!(is_english_like_paragraph(
-            "原文：Accepting yourself means getting clear about how you typically think, feel, and behave, while also understanding why those patterns may have developed."
+            "Accepting yourself means getting clear about how you typically think, feel, and behave, while also understanding why those patterns may have developed."
         ));
     }
 
@@ -687,6 +868,121 @@ This paragraph contains E = mc^2.
         assert!(!is_english_like_paragraph(
             "中文 Accepting yourself means getting clear about how you typically think, feel, and behave, while also understanding why those patterns may have developed 中文"
         ));
+    }
+
+    #[test]
+    fn filters_chinese_analysis_with_embedded_english() {
+        assert!(!is_english_like_paragraph(
+            "结构分析：前半句 Picking up a T-shirt and folding it 动名词短语作主语，后半句 how objects move in three dimensions 作宾语从句。"
+        ));
+        assert!(!is_english_like_paragraph(
+            "宾语：由 and 连接的两个并列成分 stepping out of your comfort zone 和 pushing you to grow beyond your limits；"
+        ));
+    }
+
+    #[test]
+    fn filters_short_analysis_fragments() {
+        assert!(!is_english_like_paragraph("Recent studies suggest that..."));
+        assert!(!is_english_like_paragraph(
+            "Cellerino examined... and found that..."
+        ));
+    }
+
+    #[test]
+    fn extracts_labeled_docx_line_without_translation_or_analysis() {
+        let markdown = r#"**25****.**原文：Recent studies suggest that some organs of Greenland sharks may not be easily harmed by aging, while others seem able to handle tissue damage that builds up over time.
+翻译：近期研究表明，格陵兰鲨的部分器官不易受衰老影响。
+结构分析：
+- 主句：Recent studies suggest that...
+- 分句1：some organs of Greenland sharks may not be easily harmed by aging（被动语态，核心：器官不受衰老伤害）
+"#;
+
+        let chapters = extract_english_chapters(markdown, false, "now");
+
+        assert_eq!(chapters.len(), 1);
+        assert_eq!(
+            chapters[0].content,
+            "Recent studies suggest that some organs of Greenland sharks may not be easily harmed by aging, while others seem able to handle tissue damage that builds up over time."
+        );
+    }
+
+    #[test]
+    fn extracts_starred_circled_line_by_newline_boundary() {
+        let markdown = r#"**❶**** Researchers asked participants to remember pictures and found that when people believed another person was looking at the same picture and doing the same task, they remembered the picture better.**
+- **翻译**：研究者让参与者记住图片，发现当人们相信另一个人也在看同一张图片并做相同任务时，他们对图片的记忆更好。
+"#;
+
+        let chapters = extract_english_chapters(markdown, false, "now");
+
+        assert_eq!(chapters.len(), 1);
+        assert_eq!(
+            chapters[0].content,
+            "Researchers asked participants to remember pictures and found that when people believed another person was looking at the same picture and doing the same task, they remembered the picture better."
+        );
+    }
+
+    #[test]
+    fn does_not_merge_analysis_line_with_next_english_line() {
+        let markdown = r#"结构分析：主句 Researchers asked... and found [that 宾语从句]。that宾从中含when时间状语从句，when从句中嵌套believed (that) another person was looking...宾语从句。they remembered the picture better是that宾从的主句部分。
+❷** The results showed that people were more accurate when they thought they were working together with a partner, but (people were) faster when they thought they were competing with that partner.**
+"#;
+
+        let chapters = extract_english_chapters(markdown, false, "now");
+
+        assert_eq!(chapters.len(), 1);
+        assert_eq!(
+            chapters[0].content,
+            "The results showed that people were more accurate when they thought they were working together with a partner, but (people were) faster when they thought they were competing with that partner."
+        );
+    }
+
+    #[test]
+    fn creates_draft_from_raw_docx_markdown_without_rewriting_source_hash() {
+        let markdown = r#"<strong>一、东城一模 </strong>
+
+<strong>C篇（Joint Attention 共同注意） </strong>
+
+<strong>❶ Researchers asked participants to remember pictures because the study examined how attention changes memory in a shared social setting.</strong>"#;
+
+        let draft = create_chapters_draft(
+            Path::new("paper.docx"),
+            "paper".to_string(),
+            markdown,
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(draft.source_markdown_hash, markdown_hash(markdown));
+        assert_eq!(draft.chapters.len(), 1);
+        assert_eq!(draft.chapters[0].title, "C篇（Joint Attention 共同注意）");
+        assert!(draft.chapters[0]
+            .content
+            .contains("Researchers asked participants to remember pictures"));
+    }
+
+    #[test]
+    fn prepares_pdf_text_for_extraction_without_changing_converter_output() {
+        let markdown = "    ❶ Researchers asked participants to remember pictures because the study examined how attention changes memory.\n\n        1\n\n--- Page 2 ---";
+
+        let extraction_markdown = markdown_for_extraction(Path::new("paper.pdf"), markdown);
+
+        assert!(extraction_markdown.starts_with("❶ Researchers asked participants"));
+        assert!(!extraction_markdown.contains("        1"));
+        assert!(!extraction_markdown.contains("--- Page 2 ---"));
+        assert!(markdown.contains("    ❶"));
+        assert!(markdown.contains("--- Page 2 ---"));
+    }
+
+    #[test]
+    fn strips_any_short_cjk_label_before_english_candidate() {
+        let markdown = "例句：Changing personality features actually means stepping out of your comfort zone and pushing you to grow beyond your limits, like bravely voicing your ideas in discussions.";
+
+        let chapters = extract_english_chapters(markdown, false, "now");
+
+        assert_eq!(
+            chapters[0].content,
+            "Changing personality features actually means stepping out of your comfort zone and pushing you to grow beyond your limits, like bravely voicing your ideas in discussions."
+        );
     }
 
     #[test]
@@ -753,20 +1049,23 @@ This paragraph contains E = mc^2.
 
 <strong>C篇（Joint Attention 共同注意） </strong>
 
-<strong>❿ What has happened?</strong>
+<strong>❿ What has happened? Most likely, you pictured yourself writing the message and sending it quickly.</strong>
 
 <strong>二、西城一模 </strong>
 
 <strong>D篇（Planning Fallacy 规划谬误） </strong>
 
-<strong>⓫ Instead of thinking about the task, use data.</strong>"#;
+<strong>⓫ Instead of thinking about the task, use data from similar experiences so your plan stays realistic and useful.</strong>"#;
 
         let normalized = normalize_imported_markdown(markdown);
 
         assert!(normalized.contains("# 一、东城一模"));
         assert!(normalized.contains("# 二、西城一模"));
-        assert!(normalized.contains("10. What has happened?"));
-        assert!(normalized.contains("11. Instead of thinking about the task, use data."));
+        assert!(normalized.contains(
+            "10. What has happened? Most likely, you pictured yourself writing the message and sending it quickly."
+        ));
+        assert!(normalized
+            .contains("Instead of thinking about the task, use data from similar experiences"));
 
         let chapters = extract_english_chapters(&normalized, false, "now");
 

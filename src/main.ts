@@ -110,7 +110,6 @@ const HISTORY_COLLAPSED_STORAGE_KEY = "listenpaper.historyCollapsed";
 const DEFAULT_PANEL_RATIOS: PanelRatios = [0.3, 1, 1];
 const PANEL_MIN_WIDTHS = [170, 300, 320] as const;
 const HISTORY_COLLAPSED_WIDTH = 52;
-const MIN_PARTIAL_PARAGRAPH_MATCH_LENGTH = 32;
 const markdownRenderer = new MarkdownIt({
   breaks: true,
   html: false,
@@ -146,6 +145,45 @@ markdownRenderer.renderer.rules.list_item_open = (tokens, index, options, env, s
   return defaultListItemOpen
     ? defaultListItemOpen(tokens, index, options, env, self)
     : self.renderToken(tokens, index, options);
+};
+const defaultRenderInline = markdownRenderer.renderer.renderInline.bind(markdownRenderer.renderer);
+markdownRenderer.renderer.renderInline = (tokens, options, env) => {
+  const extractedKeys = (env as MarkdownRenderEnv).extractedParagraphKeys;
+  if (!extractedKeys) {
+    return defaultRenderInline(tokens, options, env);
+  }
+
+  let output = "";
+  let lineTokens: Token[] = [];
+  let lineText = "";
+
+  const flushLine = () => {
+    if (lineTokens.length === 0) return;
+    const key = paragraphMatchKey(lineText);
+    const html = defaultRenderInline(lineTokens, options, env);
+    if (key) {
+      const className = extractedKeys.has(key) ? "markdown-line markdown-extracted" : "markdown-line";
+      output += `<span class="${className}" data-paragraph-key="${escapeAttribute(key)}">${html}</span>`;
+    } else {
+      output += html;
+    }
+    lineTokens = [];
+    lineText = "";
+  };
+
+  for (const token of tokens) {
+    if (token.type === "softbreak" || token.type === "hardbreak") {
+      flushLine();
+      output += defaultRenderInline([token], options, env);
+      continue;
+    }
+
+    lineTokens.push(token);
+    lineText += inlineTokenText(token);
+  }
+
+  flushLine();
+  return output;
 };
 
 if (!appRoot) {
@@ -286,6 +324,7 @@ function render() {
   bindDomEvents();
   bindWorkspaceResizeEvents();
   createIcons({ icons });
+  adjustChapterTextareas();
 }
 
 function ensureSupportedVoiceSelected() {
@@ -342,7 +381,7 @@ function renderChapters(chapters: ChapterDraft[]) {
           ${
             chapter.collapsed
               ? ""
-              : `<textarea data-field="content" aria-label="章节内容">${escapeHtml(chapter.content)}</textarea>`
+              : `<textarea class="chapter-content-input" data-field="content" aria-label="章节内容">${escapeHtml(chapter.content)}</textarea>`
           }
           <footer class="chapter-footer">
             <span class="status-pill ${chapter.status}">${statusLabel(chapter.status)}</span>
@@ -505,13 +544,28 @@ function bindDomEvents() {
   });
 
   app.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("[data-field]").forEach((field) => {
-    field.addEventListener("input", () => updateChapterFromField(field));
+    field.addEventListener("input", () => {
+      if (field instanceof HTMLTextAreaElement && field.dataset.field === "content") {
+        adjustTextareaHeight(field);
+      }
+      updateChapterFromField(field);
+    });
   });
 
   app.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>("[data-settings]").forEach((field) => {
     field.addEventListener("input", () => updateSettingsFromField(field));
     field.addEventListener("change", () => updateSettingsFromField(field));
   });
+}
+
+function adjustChapterTextareas() {
+  app.querySelectorAll<HTMLTextAreaElement>("textarea[data-field='content']").forEach(adjustTextareaHeight);
+}
+
+function adjustTextareaHeight(textarea: HTMLTextAreaElement) {
+  textarea.style.height = "auto";
+  const borderHeight = textarea.offsetHeight - textarea.clientHeight;
+  textarea.style.height = `${textarea.scrollHeight + borderHeight}px`;
 }
 
 function renderMarkdownContent() {
@@ -534,7 +588,7 @@ function decorateMarkdownToken(token: Token, text: string, env: unknown) {
 
   token.attrSet("data-paragraph-key", key);
   const extractedKeys = (env as MarkdownRenderEnv).extractedParagraphKeys;
-  if (extractedKeys && isExtractedParagraphKey(key, extractedKeys)) {
+  if (extractedKeys?.has(key)) {
     token.attrJoin("class", "markdown-extracted");
   }
 }
@@ -552,6 +606,19 @@ function findFirstInlineInListItem(tokens: Token[], listItemOpenIndex: number) {
   }
 
   return null;
+}
+
+function inlineTokenText(token: Token): string {
+  if (token.children) {
+    return token.children.map(inlineTokenText).join("");
+  }
+  if (token.type === "text" || token.type === "code_inline" || token.type === "html_inline") {
+    return token.content;
+  }
+  if (token.type === "softbreak" || token.type === "hardbreak") {
+    return "\n";
+  }
+  return "";
 }
 
 function extractedParagraphKeySet() {
@@ -580,19 +647,32 @@ function chapterHasDuplicateParagraph(chapter: ChapterDraft, duplicateKeys: Set<
 }
 
 function paragraphKeysFromText(text: string) {
-  return text
-    .split(/\n\s*\n/g)
-    .map(paragraphMatchKey)
-    .filter((key) => key.length > 0);
+  const keys = new Set<string>();
+  for (const block of text.split(/(?:\r\n|\r|\n)\s*(?:\r\n|\r|\n)/g)) {
+    addParagraphKey(keys, block);
+    for (const line of splitLogicalLines(block)) {
+      addParagraphKey(keys, line);
+    }
+  }
+  return [...keys];
+}
+
+function addParagraphKey(keys: Set<string>, text: string) {
+  const key = paragraphMatchKey(text);
+  if (key) {
+    keys.add(key);
+  }
 }
 
 function paragraphMatchKey(text: string) {
-  return stripLeadingParagraphMarker(
-    decodeBasicEntities(stripHtmlTags(text))
-      .replace(/\*\*/g, "")
-      .replace(/__/g, "")
-      .replace(/[`*_~]/g, "")
-      .trim(),
+  return stripLeadingCjkLabel(
+    stripLeadingParagraphMarker(
+      decodeBasicEntities(stripHtmlTags(text))
+        .replace(/\*\*/g, "")
+        .replace(/__/g, "")
+        .replace(/[`*_~]/g, "")
+        .trim(),
+    ),
   )
     .normalize("NFKC")
     .split(/\s+/g)
@@ -601,48 +681,61 @@ function paragraphMatchKey(text: string) {
 }
 
 function stripLeadingParagraphMarker(text: string) {
-  return text
+  const withoutCircled = text
     .replace(/^[❶-❿①-⑳⓫-⓴㉑-㉟]\s*/u, "")
-    .replace(/^\(\d+\)\s+/, "")
-    .replace(/^\d+[.)-]\s+/, "")
+    .replace(/^\(\d+\)\s*/, "")
     .trimStart();
+
+  const plainNumber = withoutCircled.match(/^\d+[.)\-、．）－]\s*/u);
+  if (!plainNumber) return withoutCircled;
+
+  const rest = withoutCircled.slice(plainNumber[0].length).trimStart();
+  return /^[A-Za-z\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/u.test(rest) ? rest : withoutCircled;
+}
+
+function stripLeadingCjkLabel(text: string) {
+  const trimmed = text.replace(/^[•·-]\s*/, "").trimStart();
+  const separatorIndex = trimmed.search(/[:：]/u);
+  if (separatorIndex < 0) return trimmed;
+
+  const label = trimmed.slice(0, separatorIndex).trim();
+  const rest = trimmed.slice(separatorIndex + 1).trimStart();
+  if (label.length > 0 && label.length <= 8 && /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/u.test(label) && rest) {
+    return rest;
+  }
+
+  return trimmed;
 }
 
 function renderHighlightedMarkdownSource(markdown: string, extractedKeys: Set<string>) {
-  return markdown
-    .split(/((?:\n[ \t]*){2,})/g)
+  return splitSourceLines(markdown)
     .map((part) => {
-      if (!part.trim()) return escapeHtml(part);
+      if (isLineBreak(part) || !part.trim()) return escapeHtml(part);
       const key = paragraphMatchKey(part);
-      const className =
-        key && isExtractedParagraphKey(key, extractedKeys)
-          ? "markdown-source-block is-extracted"
-          : "markdown-source-block";
+      const className = key && extractedKeys.has(key) ? "markdown-source-block is-extracted" : "markdown-source-block";
       const keyAttribute = key ? ` data-paragraph-key="${escapeAttribute(key)}"` : "";
       return `<span class="${className}"${keyAttribute}>${escapeHtml(part)}</span>`;
     })
     .join("");
 }
 
-function isExtractedParagraphKey(key: string, extractedKeys: Set<string>) {
-  if (extractedKeys.has(key)) return true;
-  if (key.length < MIN_PARTIAL_PARAGRAPH_MATCH_LENGTH) return false;
+function splitLogicalLines(text: string) {
+  return text.split(/\r\n|\r|\n/g);
+}
 
-  for (const extractedKey of extractedKeys) {
-    if (extractedKey.length < MIN_PARTIAL_PARAGRAPH_MATCH_LENGTH) continue;
-    if (key.includes(extractedKey) || extractedKey.includes(key)) {
-      return true;
-    }
-  }
+function splitSourceLines(text: string) {
+  return text.split(/(\r\n|\r|\n)/g);
+}
 
-  return false;
+function isLineBreak(text: string) {
+  return text === "\r\n" || text === "\r" || text === "\n";
 }
 
 function refreshParagraphHighlights() {
   const extractedKeys = extractedParagraphKeySet();
   app.querySelectorAll<HTMLElement>("[data-paragraph-key]").forEach((element) => {
     const key = element.dataset.paragraphKey ?? "";
-    const isExtracted = isExtractedParagraphKey(key, extractedKeys);
+    const isExtracted = extractedKeys.has(key);
     if (element.classList.contains("markdown-source-block")) {
       element.classList.toggle("is-extracted", isExtracted);
     } else {

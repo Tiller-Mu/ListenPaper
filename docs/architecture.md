@@ -165,6 +165,8 @@ src/
 - `draft`：当前章节草稿。
 - `synthesis`：合成进度和错误。
 
+Markdown 预览和源码高亮使用与章节提取一致的候选行规范化 key。前端按 CR、LF 或 CRLF 将 Markdown 展示内容拆成行级候选，只在 key 完全相等时高亮已进入右侧章节的内容，不做包含匹配；右侧章节内容编辑时实时重新计算高亮和重复段落提示。
+
 ## 5. Tauri Command API
 
 第一版建议暴露这些命令：
@@ -320,7 +322,8 @@ import_document
   -> copy original file
   -> convert to markdown
   -> write document.md
-  -> parse markdown to chapters
+  -> prepare extraction-only markdown
+  -> parse extraction markdown to chapters
   -> write chapters.json
   -> return ProjectDraft
 ```
@@ -358,9 +361,15 @@ read markdown lines
 
 - 空段落排除。
 - 非空白字符中至少包含一个 ASCII 英文字母。
+- 非空白字符中 ASCII 字符数量不少于 40。
 - 非空白字符中 ASCII 字符占比超过 75% 才保留。
+- 中文字符数量超过 2 个时排除。
 - 计算 ASCII 占比时不依赖复杂字符白名单，避免 PDF 提取出的圈号、排版符号或公式符号导致整段被误排除。
-- 段首和段尾的有效文本字符不能同时是中文；`原文：English...` 这类中文标签加英文主体可以保留，`中文 English 中文` 这类被中文夹住的片段排除。
+- 段首和段尾的有效文本字符不能同时是中文；`中文 English 中文` 这类被中文夹住的片段排除。
+- Markdown 段落内部的 CR、LF 或 CRLF 换行会拆成独立候选行，避免 DOCX 中原句、翻译和分析被拼成同一候选段落。
+- 每个候选行先清理行内 Markdown 强调符，再剥离开头数字编号和短中文标签，剥离后的文本继续走统一英文判定。
+- 不为某个固定标签维护白名单或黑名单；中文过多、ASCII 比例不足或长度过短的候选行自然排除。
+- DOCX/PDF 的提取前清洗只存在于章节解析链路，不写回 `document.md`；左侧源码展示转换库输出。
 
 开头数字序号处理：
 
@@ -490,6 +499,8 @@ MVP 可以限制一次只运行一个合成任务。
 - 新建、删除、重命名章节。
 - 折叠、展开、调整顺序。
 - 重新提取正文和 Markdown 自动分析确认流程。
+- 左侧 Markdown 候选行高亮与右侧重复段落提示。
+- 章节正文编辑框按内容高度自动展开。
 
 ### 阶段四：Edge TTS
 
