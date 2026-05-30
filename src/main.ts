@@ -33,6 +33,7 @@ type TtsSettings = {
 type AppSettings = {
   workspaceDir: string;
   keepLeadingNumber: boolean;
+  prependChapterTitle: boolean;
   tts: TtsSettings;
 };
 
@@ -115,6 +116,7 @@ const markdownRenderer = new MarkdownIt({
   html: false,
   linkify: true,
 });
+markdownRenderer.block.ruler.disable(["code"]);
 markdownRenderer.renderer.rules.image = (tokens, index, options, _env, self) => {
   const token = tokens[index];
   const src = token.attrGet("src") ?? "";
@@ -156,25 +158,18 @@ markdownRenderer.renderer.renderInline = (tokens, options, env) => {
   let output = "";
   let lineTokens: Token[] = [];
   let lineText = "";
+  const lineSegments: { tokens: Token[]; text: string; breakToken?: Token }[] = [];
 
-  const flushLine = () => {
-    if (lineTokens.length === 0) return;
-    const key = paragraphMatchKey(lineText);
-    const html = defaultRenderInline(lineTokens, options, env);
-    if (key) {
-      const className = extractedKeys.has(key) ? "markdown-line markdown-extracted" : "markdown-line";
-      output += `<span class="${className}" data-paragraph-key="${escapeAttribute(key)}">${html}</span>`;
-    } else {
-      output += html;
-    }
+  const flushLine = (breakToken?: Token) => {
+    if (lineTokens.length === 0 && !breakToken) return;
+    lineSegments.push({ tokens: lineTokens, text: lineText, breakToken });
     lineTokens = [];
     lineText = "";
   };
 
   for (const token of tokens) {
     if (token.type === "softbreak" || token.type === "hardbreak") {
-      flushLine();
-      output += defaultRenderInline([token], options, env);
+      flushLine(token);
       continue;
     }
 
@@ -183,7 +178,41 @@ markdownRenderer.renderer.renderInline = (tokens, options, env) => {
   }
 
   flushLine();
+  const highlightedIndexes = highlightedLineTextIndexes(
+    lineSegments.map((segment) => segment.text),
+    extractedKeys,
+  );
+
+  lineSegments.forEach((segment, index) => {
+    if (segment.tokens.length > 0) {
+      const key = paragraphMatchKey(segment.text);
+      const html = defaultRenderInline(segment.tokens, options, env);
+      if (key) {
+        const className = highlightedIndexes.has(index) || extractedKeys.has(key) ? "markdown-line markdown-extracted" : "markdown-line";
+        output += `<span class="${className}" data-paragraph-key="${escapeAttribute(key)}">${html}</span>`;
+      } else {
+        output += html;
+      }
+    }
+
+    if (segment.breakToken) {
+      output += defaultRenderInline([segment.breakToken], options, env);
+    }
+  });
+
   return output;
+};
+
+markdownRenderer.renderer.rules.code_block = (tokens, index, _options, env) => {
+  const extractedKeys = (env as MarkdownRenderEnv).extractedParagraphKeys ?? new Set<string>();
+  return `<pre><code>${renderHighlightedMarkdownSource(tokens[index].content, extractedKeys)}</code></pre>\n`;
+};
+
+markdownRenderer.renderer.rules.fence = (tokens, index, _options, env) => {
+  const token = tokens[index];
+  const extractedKeys = (env as MarkdownRenderEnv).extractedParagraphKeys ?? new Set<string>();
+  const info = token.info ? ` class="language-${escapeAttribute(token.info.trim().split(/\s+/g)[0])}"` : "";
+  return `<pre><code${info}>${renderHighlightedMarkdownSource(token.content, extractedKeys)}</code></pre>\n`;
 };
 
 if (!appRoot) {
@@ -210,6 +239,9 @@ let draftDirty = false;
 let markdownDirty = false;
 let previewUrl: string | undefined;
 let previewAudio: HTMLAudioElement | undefined;
+let chapterAudioUrl: string | undefined;
+let chapterAudio: HTMLAudioElement | undefined;
+let playingChapterId: string | undefined;
 let panelRatios = loadPanelRatios();
 const app = appRoot;
 
@@ -291,7 +323,9 @@ function render() {
               </button>
             </div>
           </div>
-          ${renderMarkdownContent()}
+          <div class="markdown-content-host">
+            ${renderMarkdownContent()}
+          </div>
         </section>
 
         <div class="column-resizer" data-resizer-index="1" role="separator" aria-orientation="vertical" title="拖动调整栏宽"></div>
@@ -322,8 +356,8 @@ function render() {
       ${state.settingsOpen ? renderSettingsPanel() : ""}
 
       <footer class="statusbar">
-        <span>${escapeHtml(state.error || state.message)}</span>
-        ${state.loading ? `<span class="spinner"></span>` : ""}
+        <span class="status-message status-text">${escapeHtml(state.error || state.message)}</span>
+        <span class="status-right">${renderStatusRight()}</span>
       </footer>
     </div>
   `;
@@ -396,7 +430,7 @@ function renderChapters(chapters: ChapterDraft[]) {
               : `<textarea class="chapter-content-input" data-field="content" aria-label="章节内容">${escapeHtml(chapter.content)}</textarea>`
           }
           <footer class="chapter-footer">
-            <span class="status-pill ${chapter.status}">${statusLabel(chapter.status)}</span>
+            ${renderChapterStatusControl(chapter)}
             <span class="audio-path">${escapeHtml(chapter.audioPath ?? "")}</span>
             <button class="text-button" data-action="synthesize-chapter" ${state.synthesizingAll ? "disabled" : ""}>
               <i data-lucide="volume-2"></i>
@@ -407,6 +441,20 @@ function renderChapters(chapters: ChapterDraft[]) {
       `,
     )
     .join("");
+}
+
+function renderChapterStatusControl(chapter: ChapterDraft) {
+  if (chapter.audioPath) {
+    const playing = playingChapterId === chapter.id;
+    return `
+      <button class="status-play-button" data-action="play-chapter-audio" title="${playing ? "停止播放" : "播放音频"}" aria-label="${playing ? "停止播放" : "播放音频"}" ${state.synthesizingAll ? "disabled" : ""}>
+        <i data-lucide="${playing ? "square" : "play"}"></i>
+        <span>${playing ? "停止" : "播放"}</span>
+      </button>
+    `;
+  }
+
+  return `<span class="status-pill ${chapter.status}">${statusLabel(chapter.status)}</span>`;
 }
 
 function renderEmptyWorkspace() {
@@ -446,6 +494,11 @@ function renderSettingsPanel() {
         <span>保留段落开头数字序号</span>
       </label>
 
+      <label class="switch-row">
+        <input type="checkbox" data-settings="prependChapterTitle" ${settings.prependChapterTitle ? "checked" : ""} />
+        <span>生成草稿时把章节标题加入正文开头</span>
+      </label>
+
       <label>
         <span>音色</span>
         <select data-settings="voiceId">
@@ -475,8 +528,8 @@ function renderSettingsPanel() {
 
       <div class="settings-actions">
         <button class="text-button" data-action="preview-voice">
-          <i data-lucide="headphones"></i>
-          <span>试听</span>
+          <i data-lucide="${previewAudio ? "square" : "headphones"}"></i>
+          <span>${previewAudio ? "停止" : "试听"}</span>
         </button>
         <button class="text-button primary" data-action="save-settings">
           <i data-lucide="save"></i>
@@ -564,14 +617,18 @@ function bindDomEvents() {
     });
   });
 
-  app.querySelectorAll<HTMLTextAreaElement>("[data-markdown-source]").forEach((field) => {
-    field.addEventListener("input", () => updateMarkdownSourceFromField(field));
-    field.addEventListener("scroll", () => syncMarkdownSourceScroll(field));
-  });
+  bindMarkdownSourceEvents();
 
   app.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>("[data-settings]").forEach((field) => {
     field.addEventListener("input", () => updateSettingsFromField(field));
     field.addEventListener("change", () => updateSettingsFromField(field));
+  });
+}
+
+function bindMarkdownSourceEvents() {
+  app.querySelectorAll<HTMLTextAreaElement>("[data-markdown-source]").forEach((field) => {
+    field.addEventListener("input", () => updateMarkdownSourceFromField(field));
+    field.addEventListener("scroll", () => syncMarkdownSourceScroll(field));
   });
 }
 
@@ -735,13 +792,14 @@ function splitLogicalLines(text: string) {
 }
 
 function renderHighlightedMarkdownSource(markdown: string, extractedKeys: Set<string>) {
-  const highlightedLineIndexes = highlightedSourceLineIndexes(markdown, extractedKeys);
+  const sourceParts = splitSourceLines(markdown);
+  const highlightedPartIndexes = highlightedSourcePartIndexes(sourceParts, extractedKeys);
 
-  return splitSourceLines(markdown)
+  return sourceParts
     .map((part, index) => {
       if (isLineBreak(part) || !part.trim()) return escapeHtml(part);
       const key = paragraphMatchKey(part);
-      const extracted = highlightedLineIndexes.has(index) || Boolean(key && extractedKeys.has(key));
+      const extracted = highlightedPartIndexes.has(index) || Boolean(key && extractedKeys.has(key));
       const className = extracted ? "markdown-source-block is-extracted" : "markdown-source-block";
       const keyAttribute = key ? ` data-paragraph-key="${escapeAttribute(key)}"` : "";
       return `<span class="${className}"${keyAttribute}>${escapeHtml(part)}</span>`;
@@ -749,8 +807,7 @@ function renderHighlightedMarkdownSource(markdown: string, extractedKeys: Set<st
     .join("");
 }
 
-function highlightedSourceLineIndexes(markdown: string, extractedKeys: Set<string>) {
-  const parts = splitSourceLines(markdown);
+function highlightedSourcePartIndexes(parts: string[], extractedKeys: Set<string>) {
   const highlighted = new Set<number>();
   let group: { indexes: number[]; texts: string[] } | null = null;
 
@@ -765,12 +822,50 @@ function highlightedSourceLineIndexes(markdown: string, extractedKeys: Set<strin
 
   parts.forEach((part, index) => {
     if (isLineBreak(part)) return;
-    if (!part.trim()) {
+
+    const candidate = sourceLineCandidate(part);
+    if (!candidate) {
       flush();
       return;
     }
 
-    const candidate = sourceLineCandidate(part);
+    if (candidate.startsNew) {
+      flush();
+    }
+
+    group ??= { indexes: [], texts: [] };
+    group.indexes.push(index);
+    group.texts.push(candidate.text);
+  });
+
+  flush();
+  return highlighted;
+}
+
+function highlightedLineTextIndexes(lines: string[], extractedKeys: Set<string>) {
+  return highlightedCandidateGroupIndexes(
+    lines.map((line) => sourceLineCandidate(line)),
+    extractedKeys,
+  );
+}
+
+function highlightedCandidateGroupIndexes(
+  candidates: Array<ReturnType<typeof sourceLineCandidate>>,
+  extractedKeys: Set<string>,
+) {
+  const highlighted = new Set<number>();
+  let group: { indexes: number[]; texts: string[] } | null = null;
+
+  const flush = () => {
+    if (!group) return;
+    const key = paragraphMatchKey(group.texts.join(" "));
+    if (key && extractedKeys.has(key)) {
+      group.indexes.forEach((index) => highlighted.add(index));
+    }
+    group = null;
+  };
+
+  candidates.forEach((candidate, index) => {
     if (!candidate) {
       flush();
       return;
@@ -834,19 +929,6 @@ function isLineBreak(text: string) {
   return text === "\r\n" || text === "\r" || text === "\n";
 }
 
-function refreshParagraphHighlights() {
-  const extractedKeys = extractedParagraphKeySet();
-  app.querySelectorAll<HTMLElement>("[data-paragraph-key]").forEach((element) => {
-    const key = element.dataset.paragraphKey ?? "";
-    const isExtracted = extractedKeys.has(key);
-    if (element.classList.contains("markdown-source-block")) {
-      element.classList.toggle("is-extracted", isExtracted);
-    } else {
-      element.classList.toggle("markdown-extracted", isExtracted);
-    }
-  });
-}
-
 function refreshDuplicateChapterHighlights() {
   const chapters = state.activeProject?.draft.chapters ?? [];
   const duplicateKeys = duplicateParagraphKeySet(chapters);
@@ -857,15 +939,29 @@ function refreshDuplicateChapterHighlights() {
 }
 
 function refreshLiveParagraphAnalysis() {
-  refreshMarkdownSourceHighlight();
-  refreshParagraphHighlights();
+  refreshMarkdownHighlightViews();
   refreshDuplicateChapterHighlights();
 }
 
-function refreshMarkdownSourceHighlight() {
+function refreshMarkdownHighlightViews() {
+  const extractedKeys = extractedParagraphKeySet();
+  refreshMarkdownSourceHighlight(extractedKeys);
+  refreshMarkdownPreviewHighlight(extractedKeys);
+}
+
+function refreshMarkdownPreviewHighlight(extractedKeys: Set<string>) {
+  const preview = app.querySelector<HTMLElement>(".markdown-preview");
+  if (!preview || !state.activeProject) return;
+
+  preview.innerHTML = markdownRenderer.render(state.activeProject.markdown, {
+    extractedParagraphKeys: extractedKeys,
+  });
+}
+
+function refreshMarkdownSourceHighlight(extractedKeys = extractedParagraphKeySet()) {
   const field = app.querySelector<HTMLTextAreaElement>("[data-markdown-source]");
   if (field) {
-    updateMarkdownSourceHighlight(field);
+    updateMarkdownSourceHighlight(field, extractedKeys);
   }
 }
 
@@ -957,6 +1053,7 @@ async function handleAction(action: string, element: HTMLElement) {
     case "delete-chapter":
     case "move-up":
     case "move-down":
+    case "play-chapter-audio":
     case "synthesize-chapter":
       return handleChapterAction(action, element);
   }
@@ -964,8 +1061,57 @@ async function handleAction(action: string, element: HTMLElement) {
 
 function setMarkdownMode(mode: string | undefined) {
   if (mode !== "preview" && mode !== "source") return;
+  if (state.markdownMode === mode) return;
+  const scrollRatio = currentMarkdownScrollRatio();
   state.markdownMode = mode;
-  render();
+  renderMarkdownPanelMode(scrollRatio);
+}
+
+function renderMarkdownPanelMode(scrollRatio?: number) {
+  app.querySelectorAll<HTMLButtonElement>("[data-action='set-markdown-mode']").forEach((button) => {
+    const active = button.dataset.mode === state.markdownMode;
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-selected", String(active));
+  });
+
+  const host = app.querySelector<HTMLElement>(".markdown-content-host");
+  if (!host) {
+    render();
+    return;
+  }
+
+  host.innerHTML = renderMarkdownContent();
+  bindMarkdownSourceEvents();
+  restoreMarkdownScrollRatio(scrollRatio);
+}
+
+function currentMarkdownScrollRatio() {
+  const scroller = currentMarkdownScroller();
+  if (!scroller) return undefined;
+
+  const scrollableHeight = scroller.scrollHeight - scroller.clientHeight;
+  if (scrollableHeight <= 0) return 0;
+  return scroller.scrollTop / scrollableHeight;
+}
+
+function restoreMarkdownScrollRatio(scrollRatio: number | undefined) {
+  if (scrollRatio === undefined) return;
+
+  requestAnimationFrame(() => {
+    const scroller = currentMarkdownScroller();
+    if (!scroller) return;
+
+    const scrollableHeight = scroller.scrollHeight - scroller.clientHeight;
+    scroller.scrollTop = Math.max(0, scrollableHeight) * scrollRatio;
+
+    if (scroller instanceof HTMLTextAreaElement) {
+      syncMarkdownSourceScroll(scroller);
+    }
+  });
+}
+
+function currentMarkdownScroller() {
+  return app.querySelector<HTMLElement>(".markdown-preview, .markdown-source-editor, .markdown-empty");
 }
 
 function toggleHistoryPanel() {
@@ -985,6 +1131,7 @@ async function importFile() {
 
   await runTask(async () => {
     await flushActiveProjectSaves();
+    stopChapterAudio();
     await syncSettingsBeforeProjectScan();
     state.activeProject = await invoke<ProjectDraft>("import_document", {
       sourcePath: selected,
@@ -1012,6 +1159,7 @@ async function syncSettingsBeforeProjectScan() {
 async function openProject(projectDir: string) {
   await runTask(async () => {
     await flushActiveProjectSaves();
+    stopChapterAudio();
     state.activeProject = await invoke<ProjectDraft>("open_project", { projectDir });
   }, "项目已打开");
   render();
@@ -1026,6 +1174,7 @@ async function createBlankDocument() {
 
   await runTask(async () => {
     await flushActiveProjectSaves();
+    stopChapterAudio();
     await syncSettingsBeforeProjectScan();
     state.activeProject = await invoke<ProjectDraft>("create_blank_project", {
       title: normalizedTitle,
@@ -1058,6 +1207,7 @@ async function deleteHistoryProject(projectDir: string) {
     await syncSettingsBeforeProjectScan();
     const deletingActiveProject = state.activeProject?.summary.projectDir === projectDir;
     if (deletingActiveProject) {
+      stopChapterAudio();
       window.clearTimeout(saveTimer);
       saveTimer = undefined;
       window.clearTimeout(markdownSaveTimer);
@@ -1080,6 +1230,7 @@ async function reextractHistoryProject(projectDir: string) {
   const project = state.projects.find((item) => item.projectDir === projectDir);
   const projectName = project?.projectName ?? projectDir;
   const keepLeadingNumber = state.settings.keepLeadingNumber;
+  const prependChapterTitle = state.settings.prependChapterTitle;
   const confirmed = await confirm(
     `确定重新提取项目“${projectName}”？\n\n将从原始 PDF/DOCX 重新生成 Markdown，并覆盖当前待合成章节草稿，无法撤销。`,
     {
@@ -1095,6 +1246,7 @@ async function reextractHistoryProject(projectDir: string) {
     await syncSettingsBeforeProjectScan();
     const reextractingActiveProject = state.activeProject?.summary.projectDir === projectDir;
     if (reextractingActiveProject) {
+      stopChapterAudio();
       window.clearTimeout(saveTimer);
       saveTimer = undefined;
       window.clearTimeout(markdownSaveTimer);
@@ -1105,6 +1257,7 @@ async function reextractHistoryProject(projectDir: string) {
     const updatedProject = await invoke<ProjectDraft>("reextract_project", {
       projectDir,
       keepLeadingNumber,
+      prependChapterTitle,
     });
     if (reextractingActiveProject) {
       state.activeProject = updatedProject;
@@ -1134,11 +1287,20 @@ async function saveSettings() {
     await syncSettingsBeforeProjectScan();
     state.projects = await invoke<ProjectSummary[]>("scan_projects");
   }, "设置已保存");
+  state.settingsOpen = false;
   render();
 }
 
 async function previewVoice() {
   if (!state.settings) return;
+  if (previewAudio) {
+    stopPreviewAudio();
+    state.message = "试听已停止";
+    state.error = "";
+    render();
+    return;
+  }
+
   await runTask(async () => {
     const preview = await invoke<AudioPreview>("preview_voice", {
       text: state.settings?.tts.previewText,
@@ -1154,6 +1316,7 @@ async function analyzeMarkdown() {
   if (!state.activeProject || !state.settings) return;
   const projectDir = state.activeProject.summary.projectDir;
   const keepLeadingNumber = state.settings.keepLeadingNumber;
+  const prependChapterTitle = state.settings.prependChapterTitle;
   const confirmed = await confirm("自动分析会覆盖当前待合成章节草稿。", {
     title: "自动分析 Markdown",
     kind: "warning",
@@ -1170,6 +1333,7 @@ async function analyzeMarkdown() {
     state.activeProject = await invoke<ProjectDraft>("regenerate_draft", {
       projectDir,
       keepLeadingNumber,
+      prependChapterTitle,
     });
   }, "章节已自动分析");
   render();
@@ -1219,6 +1383,10 @@ async function handleChapterAction(action: string, element: HTMLElement) {
     swapChapters(index, index + 1);
   }
 
+  if (action === "play-chapter-audio") {
+    await toggleChapterAudio(id);
+  }
+
   if (action === "synthesize-chapter") {
     await synthesizeChapter(id);
   }
@@ -1258,6 +1426,9 @@ async function synthesizeChapter(chapterId: string, rerender = true) {
   if (!state.activeProject || !state.settings) return;
 
   try {
+    if (playingChapterId === chapterId) {
+      stopChapterAudio();
+    }
     await saveDraftNow();
 
     const chapter = state.activeProject.draft.chapters.find((item) => item.id === chapterId);
@@ -1282,6 +1453,80 @@ async function synthesizeChapter(chapterId: string, rerender = true) {
   }
 
   if (rerender) render();
+}
+
+async function toggleChapterAudio(chapterId: string) {
+  const project = state.activeProject;
+  if (!project) return;
+
+  if (playingChapterId === chapterId && chapterAudio) {
+    stopChapterAudio();
+    render();
+    return;
+  }
+
+  stopChapterAudio();
+
+  try {
+    state.loading = true;
+    state.error = "";
+    render();
+    const preview = await invoke<AudioPreview>("read_chapter_audio", {
+      projectDir: project.summary.projectDir,
+      chapterId,
+    });
+    playChapterAudio(chapterId, preview);
+    state.message = "音频播放中";
+  } catch (error) {
+    recordFrontendError("chapterAudio.play", error);
+  } finally {
+    state.loading = false;
+    render();
+  }
+}
+
+function playChapterAudio(chapterId: string, preview: AudioPreview) {
+  stopChapterAudio();
+
+  const blob = new Blob([new Uint8Array(preview.audioBytes)], {
+    type: preview.audioFormat,
+  });
+  chapterAudioUrl = URL.createObjectURL(blob);
+  const objectUrl = chapterAudioUrl;
+  const audio = new Audio(objectUrl);
+  chapterAudio = audio;
+  playingChapterId = chapterId;
+  audio.addEventListener("ended", () => {
+    if (chapterAudio === audio) {
+      chapterAudio = undefined;
+      playingChapterId = undefined;
+    }
+    if (chapterAudioUrl === objectUrl) {
+      URL.revokeObjectURL(chapterAudioUrl);
+      chapterAudioUrl = undefined;
+    }
+    render();
+  });
+  void audio.play().catch((error) => {
+    stopChapterAudio();
+    recordFrontendError("chapterAudio.playback", error);
+    render();
+  });
+}
+
+function stopChapterAudio() {
+  if (chapterAudio) {
+    chapterAudio.pause();
+    chapterAudio.currentTime = 0;
+    chapterAudio = undefined;
+  }
+
+  playingChapterId = undefined;
+
+  if (chapterAudioUrl) {
+    URL.revokeObjectURL(chapterAudioUrl);
+    chapterAudioUrl = undefined;
+  }
 }
 
 function updateChapterFromField(field: HTMLInputElement | HTMLTextAreaElement) {
@@ -1311,10 +1556,10 @@ function updateMarkdownSourceFromField(field: HTMLTextAreaElement) {
   scheduleMarkdownSave();
 }
 
-function updateMarkdownSourceHighlight(field: HTMLTextAreaElement) {
+function updateMarkdownSourceHighlight(field: HTMLTextAreaElement, extractedKeys = extractedParagraphKeySet()) {
   const highlight = markdownSourceHighlightFor(field);
   if (!highlight) return;
-  highlight.innerHTML = renderHighlightedMarkdownSource(field.value, extractedParagraphKeySet());
+  highlight.innerHTML = renderHighlightedMarkdownSource(field.value, extractedKeys);
   syncMarkdownSourceScroll(field);
 }
 
@@ -1341,6 +1586,9 @@ function updateSettingsFromField(field: HTMLInputElement | HTMLTextAreaElement |
   }
   if (key === "keepLeadingNumber" && field instanceof HTMLInputElement) {
     settings.keepLeadingNumber = field.checked;
+  }
+  if (key === "prependChapterTitle" && field instanceof HTMLInputElement) {
+    settings.prependChapterTitle = field.checked;
   }
   if (key === "voiceId") {
     settings.tts.voiceId = field.value;
@@ -1428,16 +1676,7 @@ async function runTask(task: () => Promise<void>, successMessage: string) {
 }
 
 function playPreview(preview: AudioPreview) {
-  if (previewAudio) {
-    previewAudio.pause();
-    previewAudio.currentTime = 0;
-    previewAudio = undefined;
-  }
-
-  if (previewUrl) {
-    URL.revokeObjectURL(previewUrl);
-    previewUrl = undefined;
-  }
+  stopPreviewAudio();
 
   const blob = new Blob([new Uint8Array(preview.audioBytes)], {
     type: preview.audioFormat,
@@ -1454,14 +1693,44 @@ function playPreview(preview: AudioPreview) {
       URL.revokeObjectURL(previewUrl);
       previewUrl = undefined;
     }
+    render();
   });
   void audio.play().catch((error) => {
+    stopPreviewAudio();
     recordFrontendError("preview.play", error);
+    render();
   });
+}
+
+function stopPreviewAudio() {
+  if (previewAudio) {
+    previewAudio.pause();
+    previewAudio.currentTime = 0;
+    previewAudio = undefined;
+  }
+
+  if (previewUrl) {
+    URL.revokeObjectURL(previewUrl);
+    previewUrl = undefined;
+  }
 }
 
 function activeTitle() {
   return state.activeProject?.summary.projectName ?? "工作台";
+}
+
+function renderStatusRight() {
+  return hasActiveProgress()
+    ? `<span class="spinner" aria-label="处理中"></span>`
+    : `<span class="copyright status-text">Copyright@Tiller.Msk@gmail.com</span>`;
+}
+
+function hasActiveProgress() {
+  return (
+    state.loading ||
+    state.synthesizingAll ||
+    Boolean(state.activeProject?.draft.chapters.some((chapter) => chapter.status === "synthesizing" || chapter.status === "queued"))
+  );
 }
 
 function hasProjectSource(project: ProjectSummary) {
@@ -1554,7 +1823,7 @@ function clamp(value: number, min: number, max: number) {
 
 function statusLabel(status: SynthesisStatus) {
   const labels: Record<SynthesisStatus, string> = {
-    idle: "未合成",
+    idle: "! 未合成",
     queued: "等待中",
     synthesizing: "合成中",
     success: "成功",

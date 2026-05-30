@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 pub struct AppSettings {
     pub workspace_dir: String,
     pub keep_leading_number: bool,
+    #[serde(default)]
+    pub prepend_chapter_title: bool,
     pub tts: TtsSettings,
 }
 
@@ -47,6 +49,7 @@ impl AppSettings {
         Self {
             workspace_dir,
             keep_leading_number: false,
+            prepend_chapter_title: false,
             tts: TtsSettings::default(),
         }
     }

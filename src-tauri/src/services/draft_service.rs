@@ -28,12 +28,16 @@ pub fn save_markdown(
     write_markdown(&project_dir, &markdown)
 }
 
-pub fn regenerate_draft(project_dir: String, keep_leading_number: bool) -> AppResult<ProjectDraft> {
+pub fn regenerate_draft(
+    project_dir: String,
+    keep_leading_number: bool,
+    prepend_chapter_title: bool,
+) -> AppResult<ProjectDraft> {
     let project_dir = Path::new(&project_dir);
     log_info(
         "draft.regenerate.start",
         format!(
-            "project_dir={}; keep_leading_number={keep_leading_number}",
+            "project_dir={}; keep_leading_number={keep_leading_number}; prepend_chapter_title={prepend_chapter_title}",
             project_dir.display()
         ),
     );
@@ -56,6 +60,7 @@ pub fn regenerate_draft(project_dir: String, keep_leading_number: bool) -> AppRe
         project_name,
         &markdown,
         keep_leading_number,
+        prepend_chapter_title,
     );
     let chapter_count = draft.chapters.len();
     write_chapters(project_dir, &mut draft)?;

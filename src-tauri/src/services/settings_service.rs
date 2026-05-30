@@ -11,7 +11,10 @@ pub fn get_app_settings(app: &tauri::AppHandle) -> AppResult<AppSettings> {
 pub fn save_app_settings(app: &tauri::AppHandle, settings: AppSettings) -> AppResult<AppSettings> {
     log_info(
         "settings.save",
-        format!("workspace_dir={}", settings.workspace_dir),
+        format!(
+            "workspace_dir={}; keep_leading_number={}; prepend_chapter_title={}",
+            settings.workspace_dir, settings.keep_leading_number, settings.prepend_chapter_title
+        ),
     );
     write_settings(app, &settings)?;
     Ok(settings)

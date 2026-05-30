@@ -26,6 +26,7 @@ pub fn run() {
             commands::list_edge_voices,
             commands::preview_voice,
             commands::synthesize_chapter,
+            commands::read_chapter_audio,
             commands::log_frontend_event,
             commands::greet
         ])

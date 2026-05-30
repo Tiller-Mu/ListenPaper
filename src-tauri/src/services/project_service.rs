@@ -59,6 +59,7 @@ pub fn create_blank_project(app: &tauri::AppHandle, title: String) -> AppResult<
         project_name,
         markdown,
         settings.keep_leading_number,
+        settings.prepend_chapter_title,
     );
     write_chapters(&project_dir, &mut draft)?;
 
@@ -95,9 +96,15 @@ pub async fn reextract_project(
     app: tauri::AppHandle,
     project_dir: String,
     keep_leading_number: bool,
+    prepend_chapter_title: bool,
 ) -> AppResult<ProjectDraft> {
     tauri::async_runtime::spawn_blocking(move || {
-        reextract_project_sync(&app, project_dir, keep_leading_number)
+        reextract_project_sync(
+            &app,
+            project_dir,
+            keep_leading_number,
+            prepend_chapter_title,
+        )
     })
     .await
     .map_err(|error| AppError::Join(format!("{error:?}")))?
@@ -107,6 +114,7 @@ fn reextract_project_sync(
     app: &tauri::AppHandle,
     project_dir: String,
     keep_leading_number: bool,
+    prepend_chapter_title: bool,
 ) -> AppResult<ProjectDraft> {
     let settings = read_settings(app)?;
     let project_dir =
@@ -117,7 +125,7 @@ fn reextract_project_sync(
     log_info(
         "project.reextract.start",
         format!(
-            "workspace_dir={}; project_dir={}; source_path={}; keep_leading_number={keep_leading_number}",
+            "workspace_dir={}; project_dir={}; source_path={}; keep_leading_number={keep_leading_number}; prepend_chapter_title={prepend_chapter_title}",
             settings.workspace_dir,
             project_dir.display(),
             source_path.display()
@@ -130,8 +138,13 @@ fn reextract_project_sync(
     } else {
         existing.project_name.clone()
     };
-    let mut draft =
-        create_chapters_draft(&source_path, project_name, &markdown, keep_leading_number)?;
+    let mut draft = create_chapters_draft(
+        &source_path,
+        project_name,
+        &markdown,
+        keep_leading_number,
+        prepend_chapter_title,
+    )?;
     let chapter_count = draft.chapters.len();
     write_markdown(&project_dir, &markdown)?;
     write_chapters(&project_dir, &mut draft)?;
@@ -186,6 +199,7 @@ fn import_document_sync(app: &tauri::AppHandle, source_path: String) -> AppResul
         project_name,
         &markdown,
         settings.keep_leading_number,
+        settings.prepend_chapter_title,
     )?;
     write_chapters(&project_dir, &mut draft)?;
 

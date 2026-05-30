@@ -84,10 +84,12 @@ pub async fn reextract_project(
     app: tauri::AppHandle,
     project_dir: String,
     keep_leading_number: bool,
+    prepend_chapter_title: bool,
 ) -> Result<ProjectDraft, String> {
     into_command_result(
         "command.reextract_project",
-        services::reextract_project(app, project_dir, keep_leading_number).await,
+        services::reextract_project(app, project_dir, keep_leading_number, prepend_chapter_title)
+            .await,
     )
 }
 
@@ -95,10 +97,11 @@ pub async fn reextract_project(
 pub fn regenerate_draft(
     project_dir: String,
     keep_leading_number: bool,
+    prepend_chapter_title: bool,
 ) -> Result<ProjectDraft, String> {
     into_command_result(
         "command.regenerate_draft",
-        services::regenerate_draft(project_dir, keep_leading_number),
+        services::regenerate_draft(project_dir, keep_leading_number, prepend_chapter_title),
     )
 }
 
@@ -151,6 +154,18 @@ pub async fn synthesize_chapter(
     into_command_result(
         "command.synthesize_chapter",
         services::synthesize_chapter(project_dir, chapter_id, settings).await,
+    )
+}
+
+#[tauri::command]
+pub fn read_chapter_audio(
+    app: tauri::AppHandle,
+    project_dir: String,
+    chapter_id: String,
+) -> Result<AudioPreview, String> {
+    into_command_result(
+        "command.read_chapter_audio",
+        services::read_chapter_audio(&app, project_dir, chapter_id),
     )
 }
 

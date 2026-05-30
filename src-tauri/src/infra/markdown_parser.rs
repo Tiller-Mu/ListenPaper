@@ -49,6 +49,7 @@ pub fn create_chapters_draft(
     project_name: String,
     markdown: &str,
     keep_leading_number: bool,
+    prepend_chapter_title: bool,
 ) -> AppResult<ChaptersDraft> {
     let source_file_name = source_file_name(source_path)?;
     Ok(create_chapters_draft_with_metadata(
@@ -57,6 +58,7 @@ pub fn create_chapters_draft(
         project_name,
         markdown,
         keep_leading_number,
+        prepend_chapter_title,
     ))
 }
 
@@ -66,10 +68,16 @@ pub fn create_chapters_draft_with_metadata(
     project_name: String,
     markdown: &str,
     keep_leading_number: bool,
+    prepend_chapter_title: bool,
 ) -> ChaptersDraft {
     let now = now_string();
     let extraction_markdown = markdown_for_extraction(Path::new(source_path), markdown);
-    let chapters = extract_english_chapters(&extraction_markdown, keep_leading_number, &now);
+    let chapters = extract_english_chapters_with_options(
+        &extraction_markdown,
+        keep_leading_number,
+        prepend_chapter_title,
+        &now,
+    );
 
     ChaptersDraft {
         source_path: source_path.to_string(),
@@ -95,9 +103,19 @@ fn markdown_for_extraction(source_path: &Path, markdown: &str) -> String {
     }
 }
 
+#[cfg(test)]
 pub fn extract_english_chapters(
     markdown: &str,
     keep_leading_number: bool,
+    updated_at: &str,
+) -> Vec<ChapterDraft> {
+    extract_english_chapters_with_options(markdown, keep_leading_number, false, updated_at)
+}
+
+pub fn extract_english_chapters_with_options(
+    markdown: &str,
+    keep_leading_number: bool,
+    prepend_chapter_title: bool,
     updated_at: &str,
 ) -> Vec<ChapterDraft> {
     let mut chapters = vec![MutableChapter {
@@ -180,16 +198,53 @@ pub fn extract_english_chapters(
     chapters
         .into_iter()
         .filter(|chapter| !chapter.paragraphs.is_empty())
-        .map(|chapter| ChapterDraft {
-            id: Uuid::new_v4().to_string(),
-            title: chapter.title,
-            content: chapter.paragraphs.join("\n\n"),
-            collapsed: false,
-            audio_path: None,
-            status: SynthesisStatus::Idle,
-            updated_at: updated_at.to_string(),
+        .map(|chapter| {
+            let content =
+                chapter_content(&chapter.title, &chapter.paragraphs, prepend_chapter_title);
+            ChapterDraft {
+                id: Uuid::new_v4().to_string(),
+                title: chapter.title,
+                content,
+                collapsed: false,
+                audio_path: None,
+                status: SynthesisStatus::Idle,
+                updated_at: updated_at.to_string(),
+            }
         })
         .collect()
+}
+
+fn chapter_content(title: &str, paragraphs: &[String], prepend_chapter_title: bool) -> String {
+    let content = paragraphs.join("\n\n");
+    if !prepend_chapter_title {
+        return content;
+    }
+
+    let title = title.trim();
+    if title.is_empty() {
+        return content;
+    }
+
+    let title = ensure_sentence_period(title);
+    if content.trim().is_empty() {
+        title
+    } else {
+        format!("{title}\n\n{content}")
+    }
+}
+
+fn ensure_sentence_period(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed
+        .chars()
+        .last()
+        .map(|character| matches!(character, '.' | '!' | '?' | '。' | '！' | '？'))
+        .unwrap_or(false)
+    {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}.")
+    }
 }
 
 fn markdown_options() -> Options {
@@ -468,6 +523,11 @@ fn looks_like_top_heading(text: &str) -> bool {
 }
 
 fn strip_circled_number_marker(text: &str) -> Option<(u32, String)> {
+    let (number, rest) = strip_circled_number_marker_ref(text)?;
+    Some((number, rest.to_string()))
+}
+
+fn strip_circled_number_marker_ref(text: &str) -> Option<(u32, &str)> {
     let mut chars = text.chars();
     let first = chars.next()?;
     let number = circled_number_value(first)?;
@@ -475,7 +535,7 @@ fn strip_circled_number_marker(text: &str) -> Option<(u32, String)> {
     if rest.is_empty() {
         None
     } else {
-        Some((number, rest.to_string()))
+        Some((number, rest))
     }
 }
 
@@ -766,6 +826,10 @@ fn starts_with_circled_number_marker(text: &str) -> bool {
 
 fn strip_leading_number_marker_with_value(text: &str) -> (Option<u64>, &str) {
     let text = text.trim();
+    if let Some((number, rest)) = strip_circled_number_marker_ref(text) {
+        return (Some(u64::from(number)), rest.trim_start());
+    }
+
     if let Some(rest) = text.strip_prefix('(') {
         if let Some(close_index) = rest.find(')') {
             let number_text = &rest[..close_index];
@@ -922,14 +986,26 @@ This paragraph contains E = mc^2 and explains the idea with enough surrounding E
     }
 
     #[test]
-    fn keeps_circled_leading_number_when_enabled() {
+    fn normalizes_circled_leading_number_when_enabled() {
         let markdown = "⓫ Instead of thinking about the task, use data from similar experiences so your plan stays realistic and useful.";
 
         let chapters = extract_english_chapters(markdown, true, "now");
 
         assert_eq!(
             chapters[0].content,
-            "⓫ Instead of thinking about the task, use data from similar experiences so your plan stays realistic and useful."
+            "11. Instead of thinking about the task, use data from similar experiences so your plan stays realistic and useful."
+        );
+    }
+
+    #[test]
+    fn normalizes_starred_circled_number_when_enabled() {
+        let markdown = "**❶**** Researchers asked participants to remember pictures and found that shared attention can improve memory in a social setting.**";
+
+        let chapters = extract_english_chapters(markdown, true, "now");
+
+        assert_eq!(
+            chapters[0].content,
+            "1. Researchers asked participants to remember pictures and found that shared attention can improve memory in a social setting."
         );
     }
 
@@ -1033,6 +1109,7 @@ This paragraph contains E = mc^2 and explains the idea with enough surrounding E
             "paper".to_string(),
             markdown,
             false,
+            false,
         )
         .unwrap();
 
@@ -1054,12 +1131,32 @@ This paragraph contains E = mc^2 and explains the idea with enough surrounding E
             "260530_Manual_Notes".to_string(),
             markdown,
             false,
+            false,
         );
 
         assert_eq!(draft.source_path, "");
         assert_eq!(draft.source_file_name, "Manual Notes");
         assert_eq!(draft.project_name, "260530_Manual_Notes");
         assert_eq!(draft.chapters.len(), 1);
+    }
+
+    #[test]
+    fn prepends_chapter_title_to_generated_draft_content_when_enabled() {
+        let markdown = "## Introduction\n\nThis chapter explains the background and gives enough English context for listening practice.";
+
+        let draft = create_chapters_draft_with_metadata(
+            "",
+            "Manual Notes".to_string(),
+            "260530_Manual_Notes".to_string(),
+            markdown,
+            false,
+            true,
+        );
+
+        assert_eq!(
+            draft.chapters[0].content,
+            "Introduction.\n\nThis chapter explains the background and gives enough English context for listening practice."
+        );
     }
 
     #[test]
@@ -1101,6 +1198,7 @@ This paragraph contains E = mc^2 and explains the idea with enough surrounding E
             "Manual Notes".to_string(),
             "260531_Manual_Notes".to_string(),
             markdown,
+            false,
             false,
         );
 

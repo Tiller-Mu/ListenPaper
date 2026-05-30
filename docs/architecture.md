@@ -166,9 +166,13 @@ src/
 - `draft`：当前章节草稿。
 - `synthesis`：合成进度和错误。
 
-Markdown 预览和源码高亮使用与章节提取一致的候选行规范化 key。前端按 CR、LF 或 CRLF 将 Markdown 展示内容拆成行级候选，只在 key 完全相等时高亮已进入右侧章节的内容，不做包含匹配；右侧章节内容编辑时实时重新计算高亮和重复段落提示。源码模式通过高亮层叠在可编辑文本框下方实现提示，不改变用户正在编辑的源码文本。
+Markdown 预览和源码高亮使用与章节提取一致的候选规范化 key，只在 key 完全相等时高亮已进入右侧章节的内容，不做包含匹配。前端按 CR、LF 或 CRLF 拆分展示文本；源码高亮中普通换行不打断候选段，空行、新编号或短中文标签会开启新的候选段，命中右侧章节后整组源码行一起高亮。右侧章节内容编辑时实时重新计算高亮和重复段落提示。源码模式通过高亮层叠在可编辑文本框下方实现提示，不改变用户正在编辑的源码文本。
 
 Markdown 源码模式使用可编辑文本框。编辑内容先更新前端 `markdown` 状态，再通过防抖写回项目 `document.md`；触发自动分析、打开其他项目或导入/新建项目前，会先刷新当前项目的待保存 Markdown。
+
+Markdown 预览/源码切换只替换 Markdown 内容宿主节点，不走整页 `render()`，避免重建右侧章节面板导致章节滚动位置变化。切换前记录 Markdown 当前滚动比例，切换后恢复到新视图的相近位置；源码视图恢复滚动后同步高亮层滚动位置。前端预览禁用 CommonMark 的缩进代码块规则，避免手工粘贴文本因 4 空格缩进被当成代码块，仍保留 fenced code block。
+
+章节标题加入正文是草稿生成阶段的行为。设置开启后，导入、重新提取或 Markdown 自动分析会在写入 `chapters.json` 前把章节标题加到对应章节正文开头，并补齐句号；合成入口只读取草稿正文，不再临时拼接标题，避免音频内容和右侧草稿显示不一致。
 
 ## 5. Tauri Command API
 
@@ -183,15 +187,16 @@ import_document(source_path) -> ProjectDraft
 create_blank_project(title) -> ProjectDraft
 open_project(project_dir) -> ProjectDraft
 delete_project(project_dir) -> ()
-reextract_project(project_dir, keep_leading_number) -> ProjectDraft
+reextract_project(project_dir, keep_leading_number, prepend_chapter_title) -> ProjectDraft
 
-regenerate_draft(project_dir, keep_leading_number) -> ProjectDraft
+regenerate_draft(project_dir, keep_leading_number, prepend_chapter_title) -> ProjectDraft
 save_draft(project_dir, draft) -> ProjectDraft
 save_markdown(project_dir, markdown) -> ()
 
 list_edge_voices() -> Vec<VoiceOption>
 preview_voice(text, voice_id, settings) -> AudioPreview
 synthesize_chapter(project_dir, chapter_id) -> ChapterDraft
+read_chapter_audio(project_dir, chapter_id) -> AudioPreview
 synthesize_all(project_dir) -> ProjectDraft
 ```
 
@@ -390,6 +395,7 @@ read markdown lines
 
 - 可移除 `1. `、`1) `、`1- `、`(1) ` 这类前缀。
 - 可移除常见圈号数字前缀，例如 `❶`、`①`、`⓫`、`㉑`。
+- 设置为保留段首编号时，普通数字编号保留为 `数字. `，圈号数字编号先转成 `数字. `，避免图案符号进入右侧章节正文影响 TTS。
 - 不处理正文中间数字。
 - 不处理可能改变含义的复杂编号，避免误删正文。
 
@@ -414,6 +420,8 @@ EdgeTtsEngine
   -> audio_writer
   -> chapters.json audioPath
 ```
+
+章节音频播放不直接开放本地文件协议。前端点击播放按钮后，通过 `read_chapter_audio` 读取当前工作区有效项目下的章节音频字节，后端校验音频路径必须位于项目 `audio/` 目录内，再由前端创建临时 Blob URL 播放。
 
 预留实现：
 
