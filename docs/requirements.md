@@ -1,0 +1,299 @@
+# ListenPaper 需求文档
+
+## 1. 产品定位
+
+ListenPaper 是一个桌面端英文语音稿生成工具。它面向论文、报告、教材等文档场景，将用户选择的 DOCX 或文字版 PDF 转换为 Markdown，再从 Markdown 中按章节提取英文段落，允许用户二次编辑后按章节批量合成音频文件。
+
+核心链路：
+
+```text
+导入 DOCX/PDF -> 转 Markdown -> 按标题解析章节 -> 提取英文段落 -> 编辑章节草稿 -> 合成音频
+```
+
+## 2. MVP 范围
+
+### 2.1 支持格式
+
+- 支持 DOCX。
+- 支持文字版 PDF。
+- 暂不支持扫描版 PDF OCR。
+- 暂不支持批量自动处理多个文档。
+
+### 2.2 文档转换
+
+- 用户选择一个 DOCX 或 PDF 文件。
+- 应用在本地工作区创建一个独立项目目录。
+- 原始文件复制到项目目录中保存。
+- 转换后的 Markdown 保存为 `document.md`。
+- 左栏展示 Markdown 内容。
+- 左栏历史记录通过扫描本地工作区项目目录得到。
+- 历史记录不维护独立索引文件或数据库；每次启动扫描工作区目录。
+
+### 2.3 转换技术选型
+
+DOCX 转 Markdown：
+
+- 第一选择：`dm2xcod` Rust crate。
+- 选择理由：它是 Rust 原生 DOCX to Markdown 转换器，基于 `rs_docx`，支持标题、列表、表格、图片处理等常见 DOCX 结构。
+- 第一版图片可以跳过，只保留文本和标题结构。
+- 如果后续发现特定 DOCX 的标题样式识别不稳定，再补一个简单的 Word 样式兜底规则。
+
+PDF 转 Markdown：
+
+- 第一选择：`pdf_text_extract` Rust crate。
+- 选择理由：它提供 `pdf_to_markdown`、`pdf_to_text` 等接口，适合文字版 PDF 的轻量提取。
+- PDF 的标题层级通常不可靠，第一版把 PDF 提取结果尽量整理成 Markdown 文本；最终章节以用户手动确认为准。
+- 如果 `pdf_text_extract` 对具体论文效果不好，备选是 `pdf_extract` 或 `lopdf` 的文本提取能力，但它们更偏文本提取，不保证 Markdown 结构。
+
+参考：
+
+- `dm2xcod` docs.rs: https://docs.rs/dm2xcod/latest/dm2xcod/
+- `pdf_text_extract` docs.rs: https://docs.rs/pdf-text-extract/latest/index.html
+
+### 2.4 Markdown 分组
+
+- 只按 Markdown 标题分组。
+- 支持标题层级：`#`、`##`、`###`。
+- 标题下方直到下一个同级或更高级标题之间的段落归入当前章节。
+- 没有标题的段落归入 `Untitled`。
+- 自动分组只是草稿，最终以用户在右栏确认和编辑的章节为准。
+
+### 2.5 英文段落判定
+
+段落保留规则：
+
+- 包含中文字符的段落直接排除。
+- 允许英文大小写、数字、空格、常见英文标点。
+- 允许常见公式符号，例如 `+ - = < > / \ ^ _ % $ # @ & * () [] {}`。
+- 空段落排除。
+
+系统设置中提供：
+
+- `保留段落开头数字序号`
+
+示例：
+
+```text
+1. This is an English paragraph.
+```
+
+设置开启时保留原文：
+
+```text
+1. This is an English paragraph.
+```
+
+设置关闭时去掉开头序号：
+
+```text
+This is an English paragraph.
+```
+
+## 3. 项目目录规范
+
+应用维护一个本地工作区目录。每个导入文档生成一个项目目录，目录名使用用户选择文件名去掉扩展名后的名称。
+
+示例：
+
+```text
+app-data/
+  Transformer/
+    original/
+      Transformer.pdf
+    document.md
+    chapters.json
+    audio/
+      001_Introduction.mp3
+      002_Method.mp3
+```
+
+如果项目目录重名，自动追加序号：
+
+```text
+Transformer/
+Transformer_2/
+Transformer_3/
+```
+
+## 4. 本地数据文件
+
+### 4.1 历史记录
+
+历史记录不单独保存配置文件、索引文件或数据库。应用启动时扫描工作区目录，并根据以下文件判断一个项目是否有效：
+
+```text
+original/
+document.md
+chapters.json
+audio/
+```
+
+原始文件地址、章节草稿、音频路径等项目状态保存在 `chapters.json` 中，避免额外维护 `meta.json`。
+
+### 4.2 chapters.json
+
+`chapters.json` 保存用户编辑后的草稿状态，不只是自动解析结果。
+
+```json
+{
+  "sourcePath": "D:\\papers\\Transformer.pdf",
+  "sourceFileName": "Transformer.pdf",
+  "projectName": "Transformer",
+  "sourceMarkdownHash": "sha256",
+  "keepLeadingNumber": false,
+  "chapters": [
+    {
+      "id": "generated-id",
+      "title": "Introduction",
+      "content": "This paper presents...",
+      "collapsed": false,
+      "audioPath": "audio/001_Introduction.mp3",
+      "updatedAt": "2026-05-30T12:30:00+08:00"
+    }
+  ]
+}
+```
+
+原则：
+
+- 自动解析 Markdown 会生成初始章节草稿。
+- 用户编辑后自动保存草稿。
+- 重新生成章节草稿需要用户显式触发。
+- 重新生成会覆盖当前章节草稿，界面必须给出确认。
+
+### 4.3 settings.json
+
+应用设置可以直接保存为明文 JSON。第一版不做系统密钥存储。
+
+建议保存位置：
+
+```text
+app-data/
+  settings.json
+```
+
+设置内容包括：
+
+- 工作区目录。
+- 是否保留段落开头数字序号。
+- 当前 TTS 引擎。
+- Edge TTS 默认音色。
+- 语速、音量、音调。
+- 后续预留 Azure、讯飞等引擎配置字段。
+
+## 5. 界面需求
+
+### 5.1 左栏
+
+- 文件导入入口。
+- 历史项目列表。
+- 当前项目原始文件路径。
+- Markdown 预览。
+- 重新生成章节草稿入口。
+
+### 5.2 右栏
+
+- 展示待合成章节列表。
+- 每个章节可折叠。
+- 章节标题可重命名。
+- 章节正文可编辑。
+- 支持新建章节。
+- 支持删除章节。
+- 支持调整章节顺序。
+- 支持单章合成。
+- 支持全部合成。
+- 展示每章合成状态：未合成、等待中、合成中、成功、失败。
+
+### 5.3 系统设置
+
+- 应用工作区目录。
+- 是否保留段落开头数字序号。
+- 默认合成引擎。
+- 默认音色。
+- 语速。
+- 音量。
+- 音调。
+- 试听文本。
+- 试听按钮。
+- 支持配置多个合成引擎。
+
+## 6. 语音合成
+
+### 6.1 输出规则
+
+- 点击“合成英文”后，按右栏最终章节草稿逐章合成。
+- 章节标题作为音频文件名来源。
+- 文件名需要过滤 Windows 非法字符：`\ / : * ? " < > |`。
+- 文件名为空时使用 `chapter`。
+- 文件名重名时追加序号。
+- 文件名前建议加章节序号，保证播放顺序稳定。
+- 第一版优先输出 Edge TTS 返回的格式；如果是 MP3 就保存 MP3，如果后续引擎只方便输出 WAV，也允许保存 WAV。
+
+示例：
+
+```text
+001_Introduction.mp3
+002_Related_Work.mp3
+003_Result.wav
+```
+
+### 6.2 长文本处理
+
+- 合成引擎通常有单次字符数限制。
+- 长章节需要按句子或段落分片合成。
+- 第一版优先尝试整章合成。
+- 如果引擎限制导致必须分片，先保存分片文件或单章目录，不强制第一版做音频合并。
+- 后续再评估纯 Rust 合并、FFmpeg、或引擎直接输出整章。
+- 合成失败时保留已成功章节，不回滚整批任务。
+- 失败章节可单独重试。
+
+### 6.3 引擎优先级
+
+第一版建议按以下顺序支持：
+
+1. Edge TTS：免费、轻量、适合 MVP 验证；桌面端直接用 Rust 调用，不走 Python 外部进程。缺点是非官方公开云 API。
+2. Azure Speech：英文效果好、官方 API、适合正式使用。
+3. 讯飞在线语音合成：国内账号生态友好，适合作为国内备选。
+4. Piper：离线免费，适合作为后续本地备选。
+
+代码层面需要抽象统一合成接口，避免把某一个引擎写死。
+
+### 6.4 Edge TTS 技术选型
+
+- 第一选择：`msedge-tts` Rust crate。
+- 选择理由：它封装 MSEdge Read Aloud API，支持获取微软音色列表，并能合成文本为音频字节。
+- 实现方式：Tauri Rust 后端直接调用该 crate，再把音频字节写入项目 `audio/` 目录。
+- 不使用 Python `edge-tts` 命令行，避免桌面端打包 Python 运行时。
+
+参考：
+
+- `msedge-tts` docs.rs: https://docs.rs/msedge-tts/latest/msedge_tts/
+
+## 7. 配置
+
+- 第一版不做复杂安全管理。
+- 配置直接写入明文 `settings.json`。
+- Azure 与讯飞先只预留配置结构，不实现实际调用。
+- 历史记录不写独立配置或索引文件，只扫描工作区项目目录。
+
+## 8. 非目标
+
+MVP 暂不处理：
+
+- OCR。
+- 多文件批量自动处理。
+- 在线账号同步。
+- 云端历史记录。
+- 文档编辑器级 Markdown 双向同步。
+- 复杂公式朗读优化。
+
+## 9. 已确认技术决策
+
+- DOCX 转 Markdown：优先使用 Rust crate `dm2xcod`。
+- PDF 转 Markdown：优先使用 Rust crate `pdf_text_extract`。
+- Edge TTS：桌面端 Rust 后端直接调用，不走外部 Python 进程。
+- Azure 与讯飞：第一版只预留配置字段，不实现实际合成。
+- 音频输出：优先保存引擎直接返回的音频格式，不强制 MP3。
+- 音频合并：第一版不强制实现；整章失败时再考虑分片文件或后续合并方案。
+- 配置：第一版可明文保存。
+- 历史记录：启动时扫描工作区目录，不维护独立历史配置文件。

@@ -1,0 +1,517 @@
+# ListenPaper 架构设计
+
+## 1. 架构目标
+
+ListenPaper 第一版采用 Tauri + Rust + Web 前端架构。Rust 后端负责文件系统、文档转换、Markdown 解析、草稿保存、Edge TTS 合成等能力；前端负责工作台界面、章节编辑、设置管理、进度展示和用户交互。
+
+设计目标：
+
+- 本地优先：所有项目数据落在本地工作区目录。
+- 单文件流程优先：一次只处理一个 DOCX 或 PDF。
+- 草稿优先：自动解析只生成初稿，最终内容以用户编辑的 `chapters.json` 为准。
+- 引擎可扩展：第一版只实现 Edge TTS，但保留 Azure、讯飞等引擎配置和接口扩展点。
+- 不引入数据库：历史记录启动时扫描工作区项目目录。
+
+## 2. 总体分层
+
+```text
+Web UI
+  页面、状态、编辑器、设置、进度展示
+        |
+Tauri Commands
+  前后端 API 边界、参数校验、错误转换
+        |
+Application Services
+  导入文档、生成草稿、保存草稿、合成章节、扫描历史
+        |
+Domain
+  Project、Chapter、Settings、TtsEngine、SynthesisTask
+        |
+Infrastructure
+  文件系统、DOCX/PDF 转换库、Markdown 解析、Edge TTS、音频写入
+```
+
+前端不直接操作本地文件系统，也不自己解析文档。所有影响本地数据的行为都通过 Tauri command 进入 Rust 后端。
+
+## 3. 后端模块规划
+
+建议 Rust 侧模块结构：
+
+```text
+src-tauri/src/
+  lib.rs
+  commands.rs
+  error.rs
+  domain/
+    mod.rs
+    project.rs
+    chapter.rs
+    settings.rs
+    tts.rs
+  services/
+    mod.rs
+    project_service.rs
+    draft_service.rs
+    synthesis_service.rs
+    settings_service.rs
+  infra/
+    mod.rs
+    fs_store.rs
+    docx_converter.rs
+    pdf_converter.rs
+    markdown_parser.rs
+    edge_tts.rs
+    audio_writer.rs
+```
+
+### 3.1 commands.rs
+
+Tauri command 统一放在 `commands.rs`，只做薄封装：
+
+- 接收前端参数。
+- 调用 service。
+- 把内部错误转成前端可展示错误。
+- 不写复杂业务逻辑。
+
+### 3.2 domain
+
+领域模型放稳定数据结构：
+
+- `ProjectSummary`
+- `ProjectDraft`
+- `ChapterDraft`
+- `AppSettings`
+- `TtsEngineConfig`
+- `VoiceOption`
+- `SynthesisStatus`
+
+这些结构需要 `serde::Serialize` / `serde::Deserialize`，用于 Tauri 返回和 JSON 文件读写。
+
+### 3.3 services
+
+服务层承载用例流程：
+
+- `ProjectService`
+  - 扫描历史项目。
+  - 导入原始文件。
+  - 创建项目目录。
+  - 读取项目 Markdown 和草稿。
+
+- `DraftService`
+  - 从 Markdown 生成章节草稿。
+  - 保存用户编辑后的草稿。
+  - 重新生成草稿。
+
+- `SynthesisService`
+  - 根据章节草稿生成音频。
+  - 单章合成。
+  - 全部合成。
+  - 更新章节音频路径和状态。
+
+- `SettingsService`
+  - 读写 `settings.json`。
+  - 默认设置初始化。
+  - 音色和引擎配置读取。
+
+### 3.4 infra
+
+基础设施层包装第三方库和系统能力：
+
+- `fs_store.rs`：工作区目录、项目目录、文件读写、文件名清洗。
+- `docx_converter.rs`：基于 `dm2xcod` 转 Markdown。
+- `pdf_converter.rs`：基于 `pdf_text_extract` 转 Markdown。
+- `markdown_parser.rs`：标题分组、英文段落过滤、开头序号处理。
+- `edge_tts.rs`：基于 `msedge-tts` 获取音色和合成音频。
+- `audio_writer.rs`：音频字节写入、重名处理、扩展名处理。
+
+## 4. 前端模块规划
+
+建议前端结构：
+
+```text
+src/
+  main.ts
+  app/
+    App.ts
+    state.ts
+    commands.ts
+  components/
+    HistoryPane.ts
+    MarkdownPane.ts
+    ChapterPane.ts
+    ChapterEditor.ts
+    SettingsPanel.ts
+    SynthesisProgress.ts
+  styles/
+    base.css
+    layout.css
+    components.css
+  types/
+    project.ts
+    settings.ts
+    tts.ts
+```
+
+第一版可以不用复杂框架。如果界面状态开始变复杂，再考虑 Vue、React 或 Svelte。当前项目已经是 Vite + TypeScript，建议先用轻量组件函数和集中状态对象，避免一开始引入过多框架成本。
+
+前端状态建议分成：
+
+- `settings`：当前设置。
+- `projects`：扫描到的历史项目摘要。
+- `activeProject`：当前打开项目。
+- `markdown`：当前 Markdown 文本。
+- `draft`：当前章节草稿。
+- `synthesis`：合成进度和错误。
+
+## 5. Tauri Command API
+
+第一版建议暴露这些命令：
+
+```text
+get_app_settings() -> AppSettings
+save_app_settings(settings) -> AppSettings
+
+scan_projects() -> Vec<ProjectSummary>
+import_document(source_path) -> ProjectDraft
+open_project(project_dir) -> ProjectDraft
+
+regenerate_draft(project_dir, keep_leading_number) -> ProjectDraft
+save_draft(project_dir, draft) -> ProjectDraft
+
+list_edge_voices() -> Vec<VoiceOption>
+preview_voice(text, voice_id, settings) -> AudioPreview
+synthesize_chapter(project_dir, chapter_id) -> ChapterDraft
+synthesize_all(project_dir) -> ProjectDraft
+```
+
+如果合成时间较长，`synthesize_all` 不适合只靠一次 command 返回。更稳的方式是：
+
+```text
+start_synthesis(project_dir, chapter_ids) -> TaskId
+cancel_synthesis(task_id) -> ()
+```
+
+然后后端通过 Tauri event 推送：
+
+```text
+synthesis://started
+synthesis://chapter-progress
+synthesis://chapter-finished
+synthesis://chapter-failed
+synthesis://finished
+```
+
+MVP 可以先做同步 command，等真实合成耗时确认后再改成任务事件。
+
+## 6. 核心数据结构
+
+### 6.1 ProjectSummary
+
+```json
+{
+  "projectDir": "D:\\ListenPaper\\Transformer",
+  "projectName": "Transformer",
+  "sourceFileName": "Transformer.pdf",
+  "sourcePath": "D:\\papers\\Transformer.pdf",
+  "updatedAt": "2026-05-30T12:30:00+08:00"
+}
+```
+
+### 6.2 ProjectDraft
+
+```json
+{
+  "summary": {},
+  "markdown": "# Introduction\n\n...",
+  "draft": {}
+}
+```
+
+### 6.3 ChaptersDraft
+
+```json
+{
+  "sourcePath": "D:\\papers\\Transformer.pdf",
+  "sourceFileName": "Transformer.pdf",
+  "projectName": "Transformer",
+  "sourceMarkdownHash": "sha256",
+  "keepLeadingNumber": false,
+  "chapters": [
+    {
+      "id": "uuid",
+      "title": "Introduction",
+      "content": "This paper presents...",
+      "collapsed": false,
+      "audioPath": "audio/001_Introduction.mp3",
+      "status": "idle",
+      "updatedAt": "2026-05-30T12:30:00+08:00"
+    }
+  ]
+}
+```
+
+`status` 主要服务前端展示，落盘时可以保留最近状态，但应用启动后应把 `running`、`queued` 等中间态恢复为 `idle` 或 `failed`。
+
+## 7. 本地目录与扫描
+
+工作区示例：
+
+```text
+app-data/
+  settings.json
+  Transformer/
+    original/
+      Transformer.pdf
+    document.md
+    chapters.json
+    audio/
+      001_Introduction.mp3
+```
+
+扫描规则：
+
+- 读取工作区一级子目录。
+- 子目录同时存在 `document.md` 和 `chapters.json` 才认为是项目。
+- `original/` 缺失时项目仍可展示，但提示原始文件缺失。
+- `audio/` 缺失时自动创建。
+- 无效目录忽略，不报错打断启动。
+
+导入规则：
+
+- 文件扩展名只接受 `.docx`、`.pdf`。
+- 项目目录名来自文件 stem，做 Windows 文件名清洗。
+- 重名目录自动追加 `_2`、`_3`。
+- 原始文件复制到 `original/`。
+- 转换生成 `document.md`。
+- 解析生成初始 `chapters.json`。
+
+## 8. 文档转换流程
+
+```text
+import_document
+  -> detect file type
+  -> create project dir
+  -> copy original file
+  -> convert to markdown
+  -> write document.md
+  -> parse markdown to chapters
+  -> write chapters.json
+  -> return ProjectDraft
+```
+
+DOCX：
+
+- 使用 `dm2xcod`。
+- 第一版跳过图片。
+- 重点保留标题、段落、列表文本。
+
+PDF：
+
+- 使用 `pdf_text_extract`。
+- 优先调用 Markdown 输出。
+- 如果 Markdown 输出结构差，可以退回 text 输出并做最小段落整理。
+- 不做 OCR。
+
+## 9. Markdown 解析策略
+
+解析只认 `#`、`##`、`###` 标题。
+
+处理步骤：
+
+```text
+read markdown lines
+  -> identify heading
+  -> collect paragraph lines until blank line or next heading
+  -> filter english-like paragraphs
+  -> strip leading number marker if setting disabled
+  -> join paragraphs per heading
+```
+
+英文段落规则：
+
+- 空段落排除。
+- 不含英文字符排除。
+- 出现中文字符排除。
+- 允许 ASCII 字母、数字、空格、常见标点。
+- 允许常见公式和排版符号。
+
+开头数字序号处理：
+
+- 可移除 `1. `、`1) `、`1- `、`(1) ` 这类前缀。
+- 不处理正文中间数字。
+- 不处理可能改变含义的复杂编号，避免误删正文。
+
+## 10. TTS 架构
+
+统一接口：
+
+```rust
+trait TtsEngine {
+    fn id(&self) -> &'static str;
+    async fn list_voices(&self) -> Result<Vec<VoiceOption>>;
+    async fn synthesize(&self, input: SynthesisInput) -> Result<SynthesisOutput>;
+}
+```
+
+第一版实现：
+
+```text
+EdgeTtsEngine
+  -> msedge-tts
+  -> audio bytes
+  -> audio_writer
+  -> chapters.json audioPath
+```
+
+预留实现：
+
+```text
+AzureSpeechEngine
+XfyunEngine
+PiperEngine
+```
+
+配置结构先允许存在，但 UI 可以标记为“暂未实现”。
+
+## 11. 音频输出策略
+
+文件命名：
+
+```text
+{index:03}_{safe_chapter_title}.{ext}
+```
+
+示例：
+
+```text
+001_Introduction.mp3
+002_Method.wav
+```
+
+规则：
+
+- 章节名过滤 Windows 非法字符。
+- 空标题使用 `chapter`。
+- 同名文件追加序号。
+- 第一版保存引擎返回格式，不强制转码。
+- 如果长文本必须分片，保存到章节子目录：
+
+```text
+audio/
+  001_Introduction/
+    part_001.mp3
+    part_002.mp3
+```
+
+后续再考虑合并为单文件。
+
+## 12. 错误处理
+
+后端统一错误类型建议：
+
+```text
+AppError
+  InvalidInput
+  UnsupportedFileType
+  Io
+  Convert
+  Parse
+  Settings
+  Tts
+```
+
+前端展示原则：
+
+- 导入失败：显示原因，不创建半成品历史；如果已创建目录，后端尽量清理。
+- 转换失败：保留原始文件目录可选，但项目不进入历史。
+- 草稿保存失败：提示用户重试。
+- 单章合成失败：只标记该章失败。
+- 全部合成失败：成功章节保留，失败章节可重试。
+
+## 13. 并发与任务
+
+MVP 可以限制一次只运行一个合成任务。
+
+建议规则：
+
+- 正在合成时禁用导入、重新生成草稿和删除章节。
+- 允许取消合成，取消后未完成章节保持 `idle` 或 `failed`。
+- 保存草稿使用防抖，前端 500ms 到 1000ms 调用一次 `save_draft`。
+- 合成前先强制保存当前草稿，保证 Rust 后端读取的是最新版本。
+
+## 14. 实现阶段
+
+### 阶段一：项目与设置
+
+- 实现 `settings.json` 读写。
+- 实现工作区初始化。
+- 实现历史扫描。
+- 实现项目目录创建和文件名清洗。
+
+### 阶段二：导入与草稿
+
+- 接入 DOCX 转 Markdown。
+- 接入 PDF 转 Markdown。
+- 实现 Markdown 章节解析。
+- 生成并保存 `chapters.json`。
+- 前端展示左栏 Markdown 和右栏章节草稿。
+
+### 阶段三：编辑体验
+
+- 自动保存草稿。
+- 新建、删除、重命名章节。
+- 折叠、展开、调整顺序。
+- 重新生成草稿确认流程。
+
+### 阶段四：Edge TTS
+
+- 获取 Edge 音色列表。
+- 设置默认音色。
+- 试听。
+- 单章合成。
+- 全部合成。
+- 写入音频路径并更新草稿。
+
+### 阶段五：质量补强
+
+- 长文本分片策略。
+- 合成任务事件推送。
+- 更好的错误提示。
+- Azure、讯飞配置 UI 预留。
+- 根据真实样本文档调整解析规则。
+
+## 15. 测试策略
+
+Rust 单元测试：
+
+- 文件名清洗。
+- 工作区扫描。
+- Markdown 标题分组。
+- 英文段落过滤。
+- 开头数字序号移除。
+- `chapters.json` 读写兼容。
+
+集成测试：
+
+- DOCX 示例转 Markdown。
+- PDF 示例转 Markdown。
+- 导入后目录结构完整。
+- 重新打开项目能恢复草稿。
+
+手工冒烟：
+
+- 导入 DOCX。
+- 导入文字版 PDF。
+- 修改章节并自动保存。
+- 重启应用后历史和草稿存在。
+- Edge TTS 试听。
+- 单章合成。
+- 全部合成。
+
+## 16. 关键取舍
+
+- 不上数据库：减少复杂度，历史扫描目录即可满足 MVP。
+- 不强制 MP3：降低音频转码和合并成本。
+- 不做 OCR：保持 PDF 范围清晰。
+- 不先接 Azure/讯飞：先用 Edge TTS 验证英文合成效果和产品链路。
+- 不让前端处理文件：所有本地副作用集中在 Rust，减少状态不一致。

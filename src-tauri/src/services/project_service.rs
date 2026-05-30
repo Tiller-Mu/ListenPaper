@@ -1,0 +1,75 @@
+use std::path::{Path, PathBuf};
+
+use crate::{
+    domain::{ProjectDraft, ProjectSummary},
+    error::{AppError, AppResult},
+    infra::{
+        convert_docx_to_markdown, convert_pdf_to_markdown, copy_original_file,
+        create_chapters_draft, create_project_dirs, open_project, path_to_string,
+        project_name_from_source, read_settings, scan_projects, write_chapters, write_markdown,
+    },
+};
+
+pub fn scan_history(app: &tauri::AppHandle) -> AppResult<Vec<ProjectSummary>> {
+    let settings = read_settings(app)?;
+    scan_projects(Path::new(&settings.workspace_dir))
+}
+
+pub fn open_existing_project(project_dir: String) -> AppResult<ProjectDraft> {
+    open_project(Path::new(&project_dir))
+}
+
+pub async fn import_document(
+    app: tauri::AppHandle,
+    source_path: String,
+) -> AppResult<ProjectDraft> {
+    tauri::async_runtime::spawn_blocking(move || import_document_sync(&app, source_path))
+        .await
+        .map_err(|error| AppError::Join(format!("{error:?}")))?
+}
+
+fn import_document_sync(app: &tauri::AppHandle, source_path: String) -> AppResult<ProjectDraft> {
+    let source_path = PathBuf::from(source_path);
+    if !source_path.is_file() {
+        return Err(AppError::InvalidInput(format!(
+            "源文件不存在：{}",
+            source_path.display()
+        )));
+    }
+
+    let settings = read_settings(app)?;
+    let project_dir = create_project_dirs(Path::new(&settings.workspace_dir), &source_path)?;
+    let copied_source = copy_original_file(&source_path, &project_dir)?;
+    let markdown = convert_source_to_markdown(&source_path)?;
+    write_markdown(&project_dir, &markdown)?;
+
+    let project_name = project_name_from_source(&source_path)?;
+    let mut draft = create_chapters_draft(
+        &source_path,
+        project_name,
+        &markdown,
+        settings.keep_leading_number,
+    )?;
+    write_chapters(&project_dir, &mut draft)?;
+
+    let mut project = open_project(&project_dir)?;
+    project.draft.source_path = path_to_string(&source_path);
+    project.draft.source_file_name = copied_source
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or(project.draft.source_file_name);
+    Ok(project)
+}
+
+fn convert_source_to_markdown(source_path: &Path) -> AppResult<String> {
+    let extension = source_path
+        .extension()
+        .map(|value| value.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+
+    match extension.as_str() {
+        "docx" => convert_docx_to_markdown(source_path),
+        "pdf" => convert_pdf_to_markdown(source_path),
+        _ => Err(AppError::UnsupportedFileType(extension)),
+    }
+}

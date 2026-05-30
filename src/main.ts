@@ -1,0 +1,732 @@
+import { invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
+import { createIcons, icons } from "lucide";
+import "./styles.css";
+
+type SynthesisStatus = "idle" | "queued" | "synthesizing" | "success" | "failed";
+
+type TtsEngineKind = "edgeTts" | "azureSpeech" | "xfyun" | "piper";
+
+type TtsEngineConfig = {
+  id: string;
+  displayName: string;
+  kind: TtsEngineKind;
+  enabled: boolean;
+  endpoint?: string | null;
+  apiKey?: string | null;
+  apiSecret?: string | null;
+  appId?: string | null;
+};
+
+type TtsSettings = {
+  engineId: string;
+  voiceId: string;
+  rate: number;
+  volume: number;
+  pitch: number;
+  previewText: string;
+  engines: TtsEngineConfig[];
+};
+
+type AppSettings = {
+  workspaceDir: string;
+  keepLeadingNumber: boolean;
+  tts: TtsSettings;
+};
+
+type ProjectSummary = {
+  projectDir: string;
+  projectName: string;
+  sourceFileName: string;
+  sourcePath: string;
+  updatedAt: string;
+};
+
+type ChapterDraft = {
+  id: string;
+  title: string;
+  content: string;
+  collapsed: boolean;
+  audioPath?: string | null;
+  status: SynthesisStatus;
+  updatedAt: string;
+};
+
+type ChaptersDraft = {
+  sourcePath: string;
+  sourceFileName: string;
+  projectName: string;
+  sourceMarkdownHash: string;
+  keepLeadingNumber: boolean;
+  updatedAt: string;
+  chapters: ChapterDraft[];
+};
+
+type ProjectDraft = {
+  summary: ProjectSummary;
+  markdown: string;
+  draft: ChaptersDraft;
+};
+
+type VoiceOption = {
+  id: string;
+  name: string;
+  locale: string;
+  gender?: string | null;
+};
+
+type AudioPreview = {
+  audioBytes: number[];
+  audioFormat: string;
+  extension: string;
+};
+
+type AppState = {
+  settings: AppSettings | null;
+  projects: ProjectSummary[];
+  activeProject: ProjectDraft | null;
+  voices: VoiceOption[];
+  loading: boolean;
+  synthesizingAll: boolean;
+  settingsOpen: boolean;
+  message: string;
+  error: string;
+};
+
+const appRoot = document.querySelector<HTMLDivElement>("#app");
+
+if (!appRoot) {
+  throw new Error("App root element was not found.");
+}
+
+const state: AppState = {
+  settings: null,
+  projects: [],
+  activeProject: null,
+  voices: [],
+  loading: false,
+  synthesizingAll: false,
+  settingsOpen: false,
+  message: "准备就绪",
+  error: "",
+};
+
+let saveTimer: number | undefined;
+let previewUrl: string | undefined;
+const app = appRoot;
+
+bootstrap();
+
+async function bootstrap() {
+  await runTask(async () => {
+    state.settings = await invoke<AppSettings>("get_app_settings");
+    state.projects = await invoke<ProjectSummary[]>("scan_projects");
+  }, "初始化完成");
+  render();
+  void loadVoices();
+}
+
+async function loadVoices() {
+  try {
+    state.voices = await invoke<VoiceOption[]>("list_edge_voices");
+    render();
+  } catch (error) {
+    state.message = "音色列表暂不可用";
+    state.error = stringifyError(error);
+    render();
+  }
+}
+
+function render() {
+  app.innerHTML = `
+    <div class="app-shell">
+      <header class="topbar">
+        <div>
+          <p class="eyebrow">ListenPaper</p>
+          <h1>${escapeHtml(activeTitle())}</h1>
+        </div>
+        <div class="topbar-actions">
+          <button class="icon-button" data-action="import" title="导入文件" aria-label="导入文件">
+            <i data-lucide="file-plus-2"></i>
+          </button>
+          <button class="icon-button" data-action="refresh" title="刷新历史" aria-label="刷新历史">
+            <i data-lucide="refresh-cw"></i>
+          </button>
+          <button class="icon-button" data-action="toggle-settings" title="系统设置" aria-label="系统设置">
+            <i data-lucide="settings"></i>
+          </button>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <aside class="left-pane">
+          <section class="panel history-panel">
+            <div class="panel-header">
+              <h2>历史</h2>
+              <span>${state.projects.length}</span>
+            </div>
+            <div class="history-list">
+              ${state.projects.map(renderHistoryItem).join("") || `<p class="empty">暂无记录</p>`}
+            </div>
+          </section>
+
+          <section class="panel markdown-panel">
+            <div class="panel-header">
+              <h2>Markdown</h2>
+              <button class="text-button" data-action="regenerate" ${disableWithoutProject()}>
+                <i data-lucide="wand-sparkles"></i>
+                <span>重新生成</span>
+              </button>
+            </div>
+            <pre>${escapeHtml(state.activeProject?.markdown ?? "")}</pre>
+          </section>
+        </aside>
+
+        <section class="main-pane">
+          <div class="panel-header sticky-header">
+            <div>
+              <h2>章节</h2>
+              <p>${escapeHtml(state.activeProject?.summary.sourceFileName ?? "未选择文件")}</p>
+            </div>
+            <div class="chapter-toolbar">
+              <button class="text-button" data-action="add-chapter" ${disableWithoutProject()}>
+                <i data-lucide="plus"></i>
+                <span>新增</span>
+              </button>
+              <button class="text-button primary" data-action="synthesize-all" ${disableWithoutProjectOrBusy()}>
+                <i data-lucide="play"></i>
+                <span>全部合成</span>
+              </button>
+            </div>
+          </div>
+          <div class="chapter-list">
+            ${state.activeProject ? renderChapters(state.activeProject.draft.chapters) : renderEmptyWorkspace()}
+          </div>
+        </section>
+
+        ${state.settingsOpen ? renderSettingsPanel() : ""}
+      </main>
+
+      <footer class="statusbar">
+        <span>${escapeHtml(state.error || state.message)}</span>
+        ${state.loading ? `<span class="spinner"></span>` : ""}
+      </footer>
+    </div>
+  `;
+
+  bindDomEvents();
+  createIcons({ icons });
+}
+
+function renderHistoryItem(project: ProjectSummary) {
+  const active = state.activeProject?.summary.projectDir === project.projectDir;
+  return `
+    <button class="history-item ${active ? "is-active" : ""}" data-project-dir="${escapeAttribute(project.projectDir)}">
+      <strong>${escapeHtml(project.projectName)}</strong>
+      <span>${escapeHtml(project.sourceFileName)}</span>
+    </button>
+  `;
+}
+
+function renderChapters(chapters: ChapterDraft[]) {
+  if (chapters.length === 0) {
+    return `<p class="empty">暂无英文段落</p>`;
+  }
+
+  return chapters
+    .map(
+      (chapter, index) => `
+        <article class="chapter-card" data-chapter-id="${escapeAttribute(chapter.id)}">
+          <div class="chapter-title-row">
+            <button class="icon-button subtle" data-action="toggle-chapter" title="折叠" aria-label="折叠">
+              <i data-lucide="${chapter.collapsed ? "chevron-right" : "chevron-down"}"></i>
+            </button>
+            <input data-field="title" value="${escapeAttribute(chapter.title)}" aria-label="章节名" />
+            <button class="icon-button subtle" data-action="move-up" title="上移" aria-label="上移" ${index === 0 ? "disabled" : ""}>
+              <i data-lucide="arrow-up"></i>
+            </button>
+            <button class="icon-button subtle" data-action="move-down" title="下移" aria-label="下移" ${index === chapters.length - 1 ? "disabled" : ""}>
+              <i data-lucide="arrow-down"></i>
+            </button>
+            <button class="icon-button danger" data-action="delete-chapter" title="删除" aria-label="删除">
+              <i data-lucide="trash-2"></i>
+            </button>
+          </div>
+          ${
+            chapter.collapsed
+              ? ""
+              : `<textarea data-field="content" aria-label="章节内容">${escapeHtml(chapter.content)}</textarea>`
+          }
+          <footer class="chapter-footer">
+            <span class="status-pill ${chapter.status}">${statusLabel(chapter.status)}</span>
+            <span class="audio-path">${escapeHtml(chapter.audioPath ?? "")}</span>
+            <button class="text-button" data-action="synthesize-chapter" ${state.synthesizingAll ? "disabled" : ""}>
+              <i data-lucide="volume-2"></i>
+              <span>单章合成</span>
+            </button>
+          </footer>
+        </article>
+      `,
+    )
+    .join("");
+}
+
+function renderEmptyWorkspace() {
+  return `
+    <div class="empty-workspace">
+      <i data-lucide="file-text"></i>
+      <p>请选择或导入文件</p>
+    </div>
+  `;
+}
+
+function renderSettingsPanel() {
+  const settings = state.settings;
+  if (!settings) return "";
+
+  return `
+    <aside class="settings-panel">
+      <div class="panel-header">
+        <h2>设置</h2>
+        <button class="icon-button subtle" data-action="toggle-settings" title="关闭" aria-label="关闭">
+          <i data-lucide="x"></i>
+        </button>
+      </div>
+
+      <label>
+        <span>工作区</span>
+        <div class="inline-input">
+          <input data-settings="workspaceDir" value="${escapeAttribute(settings.workspaceDir)}" />
+          <button class="icon-button subtle" data-action="pick-workspace" title="选择目录" aria-label="选择目录">
+            <i data-lucide="folder-open"></i>
+          </button>
+        </div>
+      </label>
+
+      <label class="switch-row">
+        <input type="checkbox" data-settings="keepLeadingNumber" ${settings.keepLeadingNumber ? "checked" : ""} />
+        <span>保留段落开头数字序号</span>
+      </label>
+
+      <label>
+        <span>音色</span>
+        <select data-settings="voiceId">
+          ${renderVoiceOptions(settings.tts.voiceId)}
+        </select>
+      </label>
+
+      <label>
+        <span>语速 ${settings.tts.rate}</span>
+        <input type="range" min="-100" max="100" step="5" data-settings="rate" value="${settings.tts.rate}" />
+      </label>
+
+      <label>
+        <span>音量 ${settings.tts.volume}</span>
+        <input type="range" min="-100" max="100" step="5" data-settings="volume" value="${settings.tts.volume}" />
+      </label>
+
+      <label>
+        <span>音调 ${settings.tts.pitch}</span>
+        <input type="range" min="-100" max="100" step="5" data-settings="pitch" value="${settings.tts.pitch}" />
+      </label>
+
+      <label>
+        <span>试听文本</span>
+        <textarea class="preview-text" data-settings="previewText">${escapeHtml(settings.tts.previewText)}</textarea>
+      </label>
+
+      <div class="settings-actions">
+        <button class="text-button" data-action="preview-voice">
+          <i data-lucide="headphones"></i>
+          <span>试听</span>
+        </button>
+        <button class="text-button primary" data-action="save-settings">
+          <i data-lucide="save"></i>
+          <span>保存</span>
+        </button>
+      </div>
+    </aside>
+  `;
+}
+
+function renderVoiceOptions(selected: string) {
+  const voices = state.voices.length
+    ? state.voices
+    : [{ id: selected, name: selected, locale: "en-US", gender: null }];
+
+  return voices
+    .map(
+      (voice) => `
+        <option value="${escapeAttribute(voice.id)}" ${voice.id === selected ? "selected" : ""}>
+          ${escapeHtml(`${voice.name} (${voice.locale})`)}
+        </option>
+      `,
+    )
+    .join("");
+}
+
+function bindDomEvents() {
+  app.querySelectorAll<HTMLElement>("[data-action]").forEach((element) => {
+    element.addEventListener("click", (event) => {
+      event.preventDefault();
+      void handleAction((element as HTMLElement).dataset.action ?? "", element);
+    });
+  });
+
+  app.querySelectorAll<HTMLButtonElement>("[data-project-dir]").forEach((button) => {
+    button.addEventListener("click", () => {
+      void openProject(button.dataset.projectDir ?? "");
+    });
+  });
+
+  app.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("[data-field]").forEach((field) => {
+    field.addEventListener("input", () => updateChapterFromField(field));
+  });
+
+  app.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>("[data-settings]").forEach((field) => {
+    field.addEventListener("input", () => updateSettingsFromField(field));
+    field.addEventListener("change", () => updateSettingsFromField(field));
+  });
+}
+
+async function handleAction(action: string, element: HTMLElement) {
+  switch (action) {
+    case "import":
+      return importFile();
+    case "refresh":
+      return refreshProjects();
+    case "toggle-settings":
+      state.settingsOpen = !state.settingsOpen;
+      render();
+      return;
+    case "pick-workspace":
+      return pickWorkspace();
+    case "save-settings":
+      return saveSettings();
+    case "preview-voice":
+      return previewVoice();
+    case "regenerate":
+      return regenerateDraft();
+    case "add-chapter":
+      addChapter();
+      return;
+    case "synthesize-all":
+      return synthesizeAll();
+    case "toggle-chapter":
+    case "delete-chapter":
+    case "move-up":
+    case "move-down":
+    case "synthesize-chapter":
+      return handleChapterAction(action, element);
+  }
+}
+
+async function importFile() {
+  const selected = await open({
+    multiple: false,
+    directory: false,
+    filters: [{ name: "Document", extensions: ["pdf", "docx"] }],
+  });
+
+  if (typeof selected !== "string") return;
+
+  await runTask(async () => {
+    state.activeProject = await invoke<ProjectDraft>("import_document", {
+      sourcePath: selected,
+    });
+    state.projects = await invoke<ProjectSummary[]>("scan_projects");
+  }, "导入完成");
+  render();
+}
+
+async function refreshProjects() {
+  await runTask(async () => {
+    state.projects = await invoke<ProjectSummary[]>("scan_projects");
+  }, "历史已刷新");
+  render();
+}
+
+async function openProject(projectDir: string) {
+  await runTask(async () => {
+    state.activeProject = await invoke<ProjectDraft>("open_project", { projectDir });
+  }, "项目已打开");
+  render();
+}
+
+async function pickWorkspace() {
+  const selected = await open({
+    multiple: false,
+    directory: true,
+  });
+
+  if (!state.settings || typeof selected !== "string") return;
+  state.settings.workspaceDir = selected;
+  render();
+}
+
+async function saveSettings() {
+  if (!state.settings) return;
+  await runTask(async () => {
+    state.settings = await invoke<AppSettings>("save_app_settings", {
+      settings: state.settings,
+    });
+    state.projects = await invoke<ProjectSummary[]>("scan_projects");
+  }, "设置已保存");
+  render();
+}
+
+async function previewVoice() {
+  if (!state.settings) return;
+  await runTask(async () => {
+    const preview = await invoke<AudioPreview>("preview_voice", {
+      text: state.settings?.tts.previewText,
+      voiceId: state.settings?.tts.voiceId,
+      settings: state.settings?.tts,
+    });
+    playPreview(preview);
+  }, "试听完成");
+  render();
+}
+
+async function regenerateDraft() {
+  if (!state.activeProject || !state.settings) return;
+  const confirmed = window.confirm("重新生成会覆盖当前章节草稿。");
+  if (!confirmed) return;
+
+  await runTask(async () => {
+    state.activeProject = await invoke<ProjectDraft>("regenerate_draft", {
+      projectDir: state.activeProject?.summary.projectDir,
+      keepLeadingNumber: state.settings?.keepLeadingNumber,
+    });
+  }, "草稿已重新生成");
+  render();
+}
+
+function addChapter() {
+  const project = state.activeProject;
+  if (!project) return;
+  project.draft.chapters.push({
+    id: crypto.randomUUID(),
+    title: "New Chapter",
+    content: "",
+    collapsed: false,
+    audioPath: null,
+    status: "idle",
+    updatedAt: new Date().toISOString(),
+  });
+  render();
+  scheduleDraftSave();
+}
+
+async function handleChapterAction(action: string, element: HTMLElement) {
+  const card = element.closest<HTMLElement>("[data-chapter-id]");
+  const project = state.activeProject;
+  if (!card || !project) return;
+  const id = card.dataset.chapterId ?? "";
+  const index = project.draft.chapters.findIndex((chapter) => chapter.id === id);
+  if (index < 0) return;
+
+  if (action === "toggle-chapter") {
+    project.draft.chapters[index].collapsed = !project.draft.chapters[index].collapsed;
+    render();
+    scheduleDraftSave();
+  }
+
+  if (action === "delete-chapter") {
+    project.draft.chapters.splice(index, 1);
+    render();
+    scheduleDraftSave();
+  }
+
+  if (action === "move-up" && index > 0) {
+    swapChapters(index, index - 1);
+  }
+
+  if (action === "move-down" && index < project.draft.chapters.length - 1) {
+    swapChapters(index, index + 1);
+  }
+
+  if (action === "synthesize-chapter") {
+    await synthesizeChapter(id);
+  }
+}
+
+function swapChapters(left: number, right: number) {
+  const chapters = state.activeProject?.draft.chapters;
+  if (!chapters) return;
+  [chapters[left], chapters[right]] = [chapters[right], chapters[left]];
+  render();
+  scheduleDraftSave();
+}
+
+async function synthesizeAll() {
+  const project = state.activeProject;
+  if (!project) return;
+
+  await saveDraftNow();
+  state.synthesizingAll = true;
+  render();
+
+  for (const chapter of [...project.draft.chapters]) {
+    await synthesizeChapter(chapter.id, false);
+  }
+
+  state.synthesizingAll = false;
+  state.message = "全部合成完成";
+  render();
+}
+
+async function synthesizeChapter(chapterId: string, rerender = true) {
+  if (!state.activeProject || !state.settings) return;
+  await saveDraftNow();
+
+  const chapter = state.activeProject.draft.chapters.find((item) => item.id === chapterId);
+  if (chapter) chapter.status = "synthesizing";
+  render();
+
+  try {
+    const updated = await invoke<ChapterDraft>("synthesize_chapter", {
+      projectDir: state.activeProject.summary.projectDir,
+      chapterId,
+      settings: state.settings.tts,
+    });
+    const index = state.activeProject.draft.chapters.findIndex((item) => item.id === chapterId);
+    if (index >= 0) {
+      state.activeProject.draft.chapters[index] = updated;
+    }
+    state.message = "合成完成";
+    state.error = "";
+  } catch (error) {
+    const failed = state.activeProject.draft.chapters.find((item) => item.id === chapterId);
+    if (failed) failed.status = "failed";
+    state.error = stringifyError(error);
+  }
+
+  if (rerender) render();
+}
+
+function updateChapterFromField(field: HTMLInputElement | HTMLTextAreaElement) {
+  const project = state.activeProject;
+  const card = field.closest<HTMLElement>("[data-chapter-id]");
+  if (!project || !card) return;
+  const chapter = project.draft.chapters.find((item) => item.id === card.dataset.chapterId);
+  if (!chapter) return;
+
+  if (field.dataset.field === "title") {
+    chapter.title = field.value;
+  } else if (field.dataset.field === "content") {
+    chapter.content = field.value;
+  }
+
+  chapter.status = chapter.audioPath ? "idle" : chapter.status;
+  chapter.updatedAt = new Date().toISOString();
+  scheduleDraftSave();
+}
+
+function updateSettingsFromField(field: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement) {
+  const settings = state.settings;
+  if (!settings) return;
+  const key = field.dataset.settings;
+
+  if (key === "workspaceDir" && field instanceof HTMLInputElement) {
+    settings.workspaceDir = field.value;
+  }
+  if (key === "keepLeadingNumber" && field instanceof HTMLInputElement) {
+    settings.keepLeadingNumber = field.checked;
+  }
+  if (key === "voiceId") {
+    settings.tts.voiceId = field.value;
+  }
+  if (key === "rate" || key === "volume" || key === "pitch") {
+    settings.tts[key] = Number(field.value);
+  }
+  if (key === "previewText") {
+    settings.tts.previewText = field.value;
+  }
+}
+
+function scheduleDraftSave() {
+  window.clearTimeout(saveTimer);
+  saveTimer = window.setTimeout(() => {
+    void saveDraftNow();
+  }, 700);
+}
+
+async function saveDraftNow() {
+  const project = state.activeProject;
+  if (!project) return;
+  state.activeProject = await invoke<ProjectDraft>("save_draft", {
+    projectDir: project.summary.projectDir,
+    draft: project.draft,
+  });
+}
+
+async function runTask(task: () => Promise<void>, successMessage: string) {
+  state.loading = true;
+  state.error = "";
+  render();
+
+  try {
+    await task();
+    state.message = successMessage;
+    state.error = "";
+  } catch (error) {
+    state.error = stringifyError(error);
+  } finally {
+    state.loading = false;
+  }
+}
+
+function playPreview(preview: AudioPreview) {
+  if (previewUrl) {
+    URL.revokeObjectURL(previewUrl);
+  }
+
+  const blob = new Blob([new Uint8Array(preview.audioBytes)], {
+    type: preview.audioFormat,
+  });
+  previewUrl = URL.createObjectURL(blob);
+  const audio = new Audio(previewUrl);
+  void audio.play();
+}
+
+function activeTitle() {
+  return state.activeProject?.summary.projectName ?? "工作台";
+}
+
+function disableWithoutProject() {
+  return state.activeProject ? "" : "disabled";
+}
+
+function disableWithoutProjectOrBusy() {
+  return state.activeProject && !state.synthesizingAll ? "" : "disabled";
+}
+
+function statusLabel(status: SynthesisStatus) {
+  const labels: Record<SynthesisStatus, string> = {
+    idle: "未合成",
+    queued: "等待中",
+    synthesizing: "合成中",
+    success: "成功",
+    failed: "失败",
+  };
+  return labels[status] ?? status;
+}
+
+function stringifyError(error: unknown) {
+  if (error instanceof Error) return error.message;
+  return String(error);
+}
+
+function escapeHtml(value: string) {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#039;");
+}
+
+function escapeAttribute(value: string) {
+  return escapeHtml(value);
+}
