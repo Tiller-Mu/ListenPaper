@@ -121,6 +121,25 @@ h2 {
   border-bottom: 1px solid #e3e7ee;
 }
 
+.history-panel .panel-header {
+  justify-content: flex-start;
+}
+
+.history-panel .panel-header span {
+  margin-left: auto;
+}
+
+.history-panel.is-collapsed .panel-header {
+  justify-content: center;
+  padding: 12px 6px;
+}
+
+.history-panel.is-collapsed .panel-header h2,
+.history-panel.is-collapsed .panel-header span,
+.history-panel.is-collapsed .history-list {
+  display: none;
+}
+
 .markdown-header-actions {
   min-width: 0;
   display: flex;
@@ -194,6 +213,16 @@ h2 {
 .column-resizer:hover::before,
 .column-resizer.is-dragging::before {
   background: #1f6feb;
+}
+
+.workspace.history-collapsed .column-resizer[data-resizer-index="0"] {
+  width: 0;
+  min-width: 0;
+  pointer-events: none;
+}
+
+.workspace.history-collapsed .column-resizer[data-resizer-index="0"]::before {
+  display: none;
 }
 
 .is-resizing {

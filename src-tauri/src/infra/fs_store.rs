@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use chrono::Utc;
+use chrono::{Local, NaiveDate, Utc};
 use sha2::{Digest, Sha256};
 
 use crate::{
@@ -101,7 +101,7 @@ pub fn scan_projects(workspace_dir: &Path) -> AppResult<Vec<ProjectSummary>> {
         projects.push(draft.summary(path_to_string(&project_dir)));
     }
 
-    projects.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+    sort_project_summaries(&mut projects);
     Ok(projects)
 }
 
@@ -123,10 +123,9 @@ pub fn open_project(project_dir: &Path) -> AppResult<ProjectDraft> {
     })
 }
 
-pub fn create_project_dirs(workspace_dir: &Path, source_path: &Path) -> AppResult<PathBuf> {
+pub fn create_project_dirs(workspace_dir: &Path, project_name: &str) -> AppResult<PathBuf> {
     ensure_dir(workspace_dir)?;
-    let project_name = project_name_from_source(source_path)?;
-    let project_dir = unique_project_dir(workspace_dir, &project_name);
+    let project_dir = unique_project_dir(workspace_dir, project_name);
     ensure_dir(&project_dir)?;
     ensure_dir(&project_dir.join(ORIGINAL_DIR))?;
     ensure_dir(&project_dir.join(AUDIO_DIR))?;
@@ -180,6 +179,10 @@ pub fn project_name_from_source(source_path: &Path) -> AppResult<String> {
     Ok(sanitize_path_segment(&stem))
 }
 
+pub fn dated_project_name_from_source(source_path: &Path) -> AppResult<String> {
+    dated_project_name_from_source_for_date(source_path, Local::now().date_naive())
+}
+
 pub fn safe_audio_file_name(index: usize, title: &str, extension: &str) -> String {
     let ext = extension.trim_start_matches('.');
     format!("{:03}_{}.{}", index + 1, sanitize_path_segment(title), ext)
@@ -230,6 +233,43 @@ pub fn path_to_string(path: &Path) -> String {
     path.to_string_lossy().to_string()
 }
 
+fn dated_project_name_from_source_for_date(
+    source_path: &Path,
+    date: NaiveDate,
+) -> AppResult<String> {
+    let project_name = project_name_from_source(source_path)?;
+    Ok(format!("{}_{project_name}", date.format("%y%m%d")))
+}
+
+fn sort_project_summaries(projects: &mut [ProjectSummary]) {
+    projects.sort_by(|left, right| {
+        project_date_prefix(right)
+            .cmp(&project_date_prefix(left))
+            .then_with(|| right.updated_at.cmp(&left.updated_at))
+    });
+}
+
+fn project_date_prefix(summary: &ProjectSummary) -> Option<NaiveDate> {
+    parse_project_date_prefix(&summary.project_name).or_else(|| {
+        Path::new(&summary.project_dir)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(parse_project_date_prefix)
+    })
+}
+
+fn parse_project_date_prefix(value: &str) -> Option<NaiveDate> {
+    let prefix = value.split_once('_')?.0;
+    if prefix.len() != 6 || !prefix.chars().all(|character| character.is_ascii_digit()) {
+        return None;
+    }
+
+    let year = 2000 + prefix[0..2].parse::<i32>().ok()?;
+    let month = prefix[2..4].parse::<u32>().ok()?;
+    let day = prefix[4..6].parse::<u32>().ok()?;
+    NaiveDate::from_ymd_opt(year, month, day)
+}
+
 fn unique_project_dir(workspace_dir: &Path, project_name: &str) -> PathBuf {
     let mut candidate = workspace_dir.join(project_name);
     let mut index = 2;
@@ -276,6 +316,53 @@ mod tests {
         assert_eq!(
             app_dir.join(SETTINGS_FILE),
             PathBuf::from(r"D:\Apps\ListenPaper\settings.json")
+        );
+    }
+
+    #[test]
+    fn prefixes_project_name_with_import_date() {
+        let date = NaiveDate::from_ymd_opt(2026, 5, 30).expect("date");
+        let name =
+            dated_project_name_from_source_for_date(Path::new(r"D:\docs\A:B File.docx"), date)
+                .expect("project name");
+
+        assert_eq!(name, "260530_A_B_File");
+    }
+
+    #[test]
+    fn sorts_projects_by_date_prefix_descending() {
+        let mut projects = vec![
+            ProjectSummary {
+                project_dir: r"D:\data\260529_Beta".to_string(),
+                project_name: "260529_Beta".to_string(),
+                source_file_name: "Beta.docx".to_string(),
+                source_path: r"D:\docs\Beta.docx".to_string(),
+                updated_at: "2026-05-31T00:00:00Z".to_string(),
+            },
+            ProjectSummary {
+                project_dir: r"D:\data\260530_Alpha".to_string(),
+                project_name: "260530_Alpha".to_string(),
+                source_file_name: "Alpha.docx".to_string(),
+                source_path: r"D:\docs\Alpha.docx".to_string(),
+                updated_at: "2026-05-30T00:00:00Z".to_string(),
+            },
+            ProjectSummary {
+                project_dir: r"D:\data\Legacy".to_string(),
+                project_name: "Legacy".to_string(),
+                source_file_name: "Legacy.docx".to_string(),
+                source_path: r"D:\docs\Legacy.docx".to_string(),
+                updated_at: "2026-06-01T00:00:00Z".to_string(),
+            },
+        ];
+
+        sort_project_summaries(&mut projects);
+
+        assert_eq!(
+            projects
+                .iter()
+                .map(|project| project.project_name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["260530_Alpha", "260529_Beta", "Legacy"]
         );
     }
 }

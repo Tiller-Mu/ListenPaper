@@ -92,7 +92,7 @@ This is an English paragraph.
 
 ## 3. 项目目录规范
 
-应用维护一个本地工作区目录。默认工作区就是应用可执行文件所在目录的 `data/`，符合绿色软件的便携目录结构。`data/` 只放项目产物；`settings.json` 放在应用可执行文件同级目录。不在外部目录写配置或索引文件。每个导入文档生成一个项目目录，目录名使用用户选择文件名去掉扩展名后的名称。
+应用维护一个本地工作区目录。默认工作区就是应用可执行文件所在目录的 `data/`，符合绿色软件的便携目录结构。`data/` 只放项目产物；`settings.json` 放在应用可执行文件同级目录。不在外部目录写配置或索引文件。每个导入文档生成一个项目目录，目录名使用导入日期前缀 `yymmdd_` 加用户选择文件名去掉扩展名后的名称。
 
 示例：
 
@@ -100,7 +100,7 @@ This is an English paragraph.
 应用目录/
   settings.json
   data/
-    Transformer/
+    260530_Transformer/
       original/
         Transformer.pdf
       document.md
@@ -114,7 +114,7 @@ This is an English paragraph.
 
 ```text
 data/
-  Transformer/
+  260530_Transformer/
     original/
       Transformer.pdf
     document.md
@@ -127,10 +127,12 @@ data/
 如果项目目录重名，自动追加序号：
 
 ```text
-Transformer/
-Transformer_2/
-Transformer_3/
+260530_Transformer/
+260530_Transformer_2/
+260530_Transformer_3/
 ```
+
+历史扫描时优先按项目目录或项目名中的 `yymmdd_` 日期前缀倒排；没有日期前缀的旧项目排在有日期前缀的项目之后，并继续按更新时间排序。
 
 ## 4. 本地数据文件
 
@@ -155,7 +157,7 @@ audio/
 {
   "sourcePath": "D:\\papers\\Transformer.pdf",
   "sourceFileName": "Transformer.pdf",
-  "projectName": "Transformer",
+  "projectName": "260530_Transformer",
   "sourceMarkdownHash": "sha256",
   "keepLeadingNumber": false,
   "chapters": [

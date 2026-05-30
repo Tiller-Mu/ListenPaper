@@ -93,6 +93,7 @@ type AppState = {
   loading: boolean;
   synthesizingAll: boolean;
   settingsOpen: boolean;
+  historyCollapsed: boolean;
   markdownMode: MarkdownMode;
   message: string;
   error: string;
@@ -100,8 +101,10 @@ type AppState = {
 
 const appRoot = document.querySelector<HTMLDivElement>("#app");
 const PANEL_RATIOS_STORAGE_KEY = "listenpaper.workspacePanelRatios";
+const HISTORY_COLLAPSED_STORAGE_KEY = "listenpaper.historyCollapsed";
 const DEFAULT_PANEL_RATIOS: PanelRatios = [0.3, 1, 1];
 const PANEL_MIN_WIDTHS = [170, 300, 320] as const;
+const HISTORY_COLLAPSED_WIDTH = 52;
 const markdownRenderer = new MarkdownIt({
   breaks: true,
   html: false,
@@ -129,6 +132,7 @@ const state: AppState = {
   loading: false,
   synthesizingAll: false,
   settingsOpen: false,
+  historyCollapsed: loadHistoryCollapsed(),
   markdownMode: "preview",
   message: "准备就绪",
   error: "",
@@ -184,9 +188,12 @@ function render() {
         </div>
       </header>
 
-      <main class="workspace" style="${workspaceGridStyle()}">
-        <section class="panel history-panel" data-panel="history">
+      <main class="workspace ${state.historyCollapsed ? "history-collapsed" : ""}" style="${workspaceGridStyle()}">
+        <section class="panel history-panel ${state.historyCollapsed ? "is-collapsed" : ""}" data-panel="history">
           <div class="panel-header">
+            <button class="icon-button subtle" data-action="toggle-history" title="${state.historyCollapsed ? "展开历史" : "收起历史"}" aria-label="${state.historyCollapsed ? "展开历史" : "收起历史"}" aria-expanded="${!state.historyCollapsed}">
+              <i data-lucide="${state.historyCollapsed ? "panel-left-open" : "panel-left-close"}"></i>
+            </button>
             <h2>历史</h2>
             <span>${state.projects.length}</span>
           </div>
@@ -455,6 +462,7 @@ function bindWorkspaceResizeEvents() {
 
 function startPanelResize(event: PointerEvent, index: number) {
   if (index !== 0 && index !== 1) return;
+  if (state.historyCollapsed && index === 0) return;
 
   const workspace = app.querySelector<HTMLElement>(".workspace");
   const panels = Array.from(app.querySelectorAll<HTMLElement>("[data-panel]"));
@@ -507,6 +515,9 @@ async function handleAction(action: string, element: HTMLElement) {
       state.settingsOpen = !state.settingsOpen;
       render();
       return;
+    case "toggle-history":
+      toggleHistoryPanel();
+      return;
     case "pick-workspace":
       return pickWorkspace();
     case "save-settings":
@@ -535,6 +546,12 @@ async function handleAction(action: string, element: HTMLElement) {
 function setMarkdownMode(mode: string | undefined) {
   if (mode !== "preview" && mode !== "source") return;
   state.markdownMode = mode;
+  render();
+}
+
+function toggleHistoryPanel() {
+  state.historyCollapsed = !state.historyCollapsed;
+  saveHistoryCollapsed();
   render();
 }
 
@@ -853,6 +870,10 @@ function workspaceGridStyle() {
 
 function workspaceGridTemplate() {
   const [history, markdown, chapters] = panelRatios.map(formatRatio);
+  if (state.historyCollapsed) {
+    return `${HISTORY_COLLAPSED_WIDTH}px 0 minmax(${PANEL_MIN_WIDTHS[1]}px, ${markdown}fr) 8px minmax(${PANEL_MIN_WIDTHS[2]}px, ${chapters}fr)`;
+  }
+
   return `minmax(${PANEL_MIN_WIDTHS[0]}px, ${history}fr) 8px minmax(${PANEL_MIN_WIDTHS[1]}px, ${markdown}fr) 8px minmax(${PANEL_MIN_WIDTHS[2]}px, ${chapters}fr)`;
 }
 
@@ -884,6 +905,22 @@ function savePanelRatios() {
     );
   } catch {
     state.message = "栏宽已调整";
+  }
+}
+
+function loadHistoryCollapsed() {
+  try {
+    return localStorage.getItem(HISTORY_COLLAPSED_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function saveHistoryCollapsed() {
+  try {
+    localStorage.setItem(HISTORY_COLLAPSED_STORAGE_KEY, String(state.historyCollapsed));
+  } catch {
+    state.message = state.historyCollapsed ? "历史已收起" : "历史已展开";
   }
 }
 

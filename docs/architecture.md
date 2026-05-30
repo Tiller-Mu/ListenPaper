@@ -209,8 +209,8 @@ MVP 可以先做同步 command，等真实合成耗时确认后再改成任务�
 
 ```json
 {
-  "projectDir": "D:\\ListenPaper\\Transformer",
-  "projectName": "Transformer",
+  "projectDir": "D:\\ListenPaper\\data\\260530_Transformer",
+  "projectName": "260530_Transformer",
   "sourceFileName": "Transformer.pdf",
   "sourcePath": "D:\\papers\\Transformer.pdf",
   "updatedAt": "2026-05-30T12:30:00+08:00"
@@ -233,7 +233,7 @@ MVP 可以先做同步 command，等真实合成耗时确认后再改成任务�
 {
   "sourcePath": "D:\\papers\\Transformer.pdf",
   "sourceFileName": "Transformer.pdf",
-  "projectName": "Transformer",
+  "projectName": "260530_Transformer",
   "sourceMarkdownHash": "sha256",
   "keepLeadingNumber": false,
   "chapters": [
@@ -261,7 +261,7 @@ app-data/
 应用目录/
   settings.json
   data/
-    Transformer/
+    260530_Transformer/
       original/
         Transformer.pdf
       document.md
@@ -276,12 +276,13 @@ app-data/
 - 子目录同时存在 `document.md` 和 `chapters.json` 才认为是项目。
 - `original/` 缺失时项目仍可展示，但提示原始文件缺失。
 - `audio/` 缺失时自动创建。
+- 历史列表优先按项目目录或项目名中的 `yymmdd_` 日期前缀倒排；旧项目没有日期前缀时按更新时间排序。
 - 无效目录忽略，不报错打断启动。
 
 导入规则：
 
 - 文件扩展名只接受 `.docx`、`.pdf`。
-- 项目目录名来自文件 stem，做 Windows 文件名清洗。
+- 项目目录名来自 `yymmdd_` 加文件 stem，做 Windows 文件名清洗。
 - 重名目录自动追加 `_2`、`_3`。
 - 原始文件复制到 `original/`。
 - 转换生成 `document.md`。

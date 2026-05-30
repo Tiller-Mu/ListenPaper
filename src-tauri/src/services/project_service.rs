@@ -5,9 +5,9 @@ use crate::{
     error::{AppError, AppResult},
     infra::{
         convert_docx_to_markdown, convert_pdf_to_markdown, copy_original_file,
-        create_chapters_draft, create_project_dirs, normalize_imported_markdown, open_project,
-        path_to_string, project_name_from_source, read_settings, scan_projects, write_chapters,
-        write_markdown,
+        create_chapters_draft, create_project_dirs, dated_project_name_from_source,
+        normalize_imported_markdown, open_project, path_to_string, read_settings, scan_projects,
+        write_chapters, write_markdown,
     },
 };
 
@@ -39,12 +39,12 @@ fn import_document_sync(app: &tauri::AppHandle, source_path: String) -> AppResul
     }
 
     let settings = read_settings(app)?;
-    let project_dir = create_project_dirs(Path::new(&settings.workspace_dir), &source_path)?;
+    let project_name = dated_project_name_from_source(&source_path)?;
+    let project_dir = create_project_dirs(Path::new(&settings.workspace_dir), &project_name)?;
     let copied_source = copy_original_file(&source_path, &project_dir)?;
     let markdown = convert_source_to_markdown(&source_path)?;
     write_markdown(&project_dir, &markdown)?;
 
-    let project_name = project_name_from_source(&source_path)?;
     let mut draft = create_chapters_draft(
         &source_path,
         project_name,
