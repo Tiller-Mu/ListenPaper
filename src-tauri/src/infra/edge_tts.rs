@@ -10,6 +10,7 @@ pub async fn list_edge_voices() -> AppResult<Vec<VoiceOption>> {
 
     Ok(voices
         .into_iter()
+        .filter(|voice| is_english_locale(voice.locale.as_deref()))
         .map(|voice| VoiceOption {
             id: voice
                 .short_name
@@ -20,6 +21,12 @@ pub async fn list_edge_voices() -> AppResult<Vec<VoiceOption>> {
             gender: voice.gender,
         })
         .collect())
+}
+
+fn is_english_locale(locale: Option<&str>) -> bool {
+    locale
+        .map(|value| value.to_ascii_lowercase().starts_with("en-"))
+        .unwrap_or(false)
 }
 
 pub async fn synthesize_edge(input: SynthesisInput) -> AppResult<SynthesisOutput> {

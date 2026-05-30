@@ -136,6 +136,7 @@ const state: AppState = {
 
 let saveTimer: number | undefined;
 let previewUrl: string | undefined;
+let previewAudio: HTMLAudioElement | undefined;
 let panelRatios = loadPanelRatios();
 const app = appRoot;
 
@@ -153,6 +154,7 @@ async function bootstrap() {
 async function loadVoices() {
   try {
     state.voices = await invoke<VoiceOption[]>("list_edge_voices");
+    ensureEnglishVoiceSelected();
     render();
   } catch (error) {
     state.message = "音色列表暂不可用";
@@ -249,6 +251,14 @@ function render() {
   bindDomEvents();
   bindWorkspaceResizeEvents();
   createIcons({ icons });
+}
+
+function ensureEnglishVoiceSelected() {
+  if (!state.settings || state.voices.length === 0) return;
+  const selectedExists = state.voices.some((voice) => voice.id === state.settings?.tts.voiceId);
+  if (!selectedExists) {
+    state.settings.tts.voiceId = state.voices[0].id;
+  }
 }
 
 function renderHistoryItem(project: ProjectSummary) {
@@ -785,15 +795,33 @@ async function runTask(task: () => Promise<void>, successMessage: string) {
 }
 
 function playPreview(preview: AudioPreview) {
+  if (previewAudio) {
+    previewAudio.pause();
+    previewAudio.currentTime = 0;
+    previewAudio = undefined;
+  }
+
   if (previewUrl) {
     URL.revokeObjectURL(previewUrl);
+    previewUrl = undefined;
   }
 
   const blob = new Blob([new Uint8Array(preview.audioBytes)], {
     type: preview.audioFormat,
   });
   previewUrl = URL.createObjectURL(blob);
+  const objectUrl = previewUrl;
   const audio = new Audio(previewUrl);
+  previewAudio = audio;
+  audio.addEventListener("ended", () => {
+    if (previewAudio === audio) {
+      previewAudio = undefined;
+    }
+    if (previewUrl === objectUrl) {
+      URL.revokeObjectURL(previewUrl);
+      previewUrl = undefined;
+    }
+  });
   void audio.play();
 }
 
