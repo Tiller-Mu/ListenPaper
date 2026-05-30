@@ -175,7 +175,7 @@ h2 {
 .history-item {
   width: 100%;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 28px;
+  grid-template-columns: minmax(0, 1fr) 28px 28px;
   align-items: start;
   gap: 8px;
   padding: 8px 8px 8px 12px;
@@ -216,6 +216,7 @@ h2 {
   font-size: 12px;
 }
 
+.history-action,
 .history-delete {
   width: 28px;
   min-height: 28px;
@@ -229,11 +230,17 @@ h2 {
   cursor: pointer;
 }
 
+.history-action:hover {
+  background: #edf2f7;
+  color: #1f6feb;
+}
+
 .history-delete:hover {
   background: #fff1f0;
   color: #b42318;
 }
 
+.history-action svg,
 .history-delete svg {
   width: 16px;
   height: 16px;

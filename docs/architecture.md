@@ -102,7 +102,7 @@ Tauri command 统一放在 `commands.rs`，只做薄封装：
 - `DraftService`
   - 从 Markdown 生成章节草稿。
   - 保存用户编辑后的草稿。
-  - 重新生成草稿。
+  - 自动分析当前 Markdown 并重建章节草稿。
 
 - `SynthesisService`
   - 根据章节草稿生成音频。
@@ -177,6 +177,7 @@ scan_projects() -> Vec<ProjectSummary>
 import_document(source_path) -> ProjectDraft
 open_project(project_dir) -> ProjectDraft
 delete_project(project_dir) -> ()
+reextract_project(project_dir, keep_leading_number) -> ProjectDraft
 
 regenerate_draft(project_dir, keep_leading_number) -> ProjectDraft
 save_draft(project_dir, draft) -> ProjectDraft
@@ -286,12 +287,20 @@ app-data/
 
 删除规则：
 
-- 前端历史卡片整体点击打开项目，卡片右侧叉号触发删除确认。
+- 前端历史卡片整体点击打开项目，卡片右侧重新提取按钮触发原始文件重转 Markdown，叉号触发删除确认。
 - 删除前使用原生确认对话框，确认按钮显示为“删除”。
 - 后端删除前先读取当前工作区设置，并对工作区目录和目标项目目录做 canonicalize。
 - 目标目录必须是当前工作区的一级子目录，且同时存在 `document.md` 和 `chapters.json`。
 - 不允许删除工作区根目录、嵌套目录或工作区外路径。
 - 删除动作写入 `project.delete.start` 和 `project.delete.success` 日志；失败由 command 错误收口写入错误日志。
+
+重新提取规则：
+
+- 前端历史卡片右侧重新提取按钮需要二次确认。
+- 后端重新提取前先校验目标是当前工作区一级有效项目目录。
+- 优先使用 `chapters.json` 中保存的原始文件路径；如果原始路径不存在，则使用项目 `original/` 下的同名副本。
+- 重新转换生成新的 `document.md`，再基于新的 Markdown 重建 `chapters.json`。
+- 重新提取写入 `project.reextract.start` 和 `project.reextract.success` 日志；失败由 command 错误收口写入错误日志。
 
 导入规则：
 
@@ -452,7 +461,7 @@ MVP 可以限制一次只运行一个合成任务。
 
 建议规则：
 
-- 正在合成时禁用导入、重新生成草稿和删除章节。
+- 正在合成时禁用导入、重新提取、自动分析和删除章节。
 - 允许取消合成，取消后未完成章节保持 `idle` 或 `failed`。
 - 保存草稿使用防抖，前端 500ms 到 1000ms 调用一次 `save_draft`。
 - 合成前先强制保存当前草稿，保证 Rust 后端读取的是最新版本。
@@ -479,7 +488,7 @@ MVP 可以限制一次只运行一个合成任务。
 - 自动保存草稿。
 - 新建、删除、重命名章节。
 - 折叠、展开、调整顺序。
-- 重新生成草稿确认流程。
+- 重新提取正文和 Markdown 自动分析确认流程。
 
 ### 阶段四：Edge TTS
 

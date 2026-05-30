@@ -212,9 +212,9 @@ function render() {
                 <button class="segment-button ${state.markdownMode === "preview" ? "is-active" : ""}" data-action="set-markdown-mode" data-mode="preview" role="tab" aria-selected="${state.markdownMode === "preview"}">预览</button>
                 <button class="segment-button ${state.markdownMode === "source" ? "is-active" : ""}" data-action="set-markdown-mode" data-mode="source" role="tab" aria-selected="${state.markdownMode === "source"}">源码</button>
               </div>
-              <button class="text-button" data-action="regenerate" ${disableWithoutProject()}>
+              <button class="text-button" data-action="analyze-markdown" ${disableWithoutProjectOrBusy()}>
                 <i data-lucide="wand-sparkles"></i>
-                <span>重新生成</span>
+                <span>自动分析</span>
               </button>
             </div>
           </div>
@@ -276,6 +276,9 @@ function renderHistoryItem(project: ProjectSummary) {
         <strong>${escapeHtml(project.projectName)}</strong>
         <span>${escapeHtml(project.sourceFileName)}</span>
       </div>
+      <button class="history-action history-reextract" data-reextract-project-dir="${escapeAttribute(project.projectDir)}" title="重新提取正文" aria-label="重新提取正文 ${escapeAttribute(project.projectName)}" ${state.synthesizingAll ? "disabled" : ""}>
+        <i data-lucide="refresh-cw"></i>
+      </button>
       <button class="history-delete" data-delete-project-dir="${escapeAttribute(project.projectDir)}" title="删除项目" aria-label="删除项目 ${escapeAttribute(project.projectName)}">
         <i data-lucide="x"></i>
       </button>
@@ -461,6 +464,17 @@ function bindDomEvents() {
     });
   });
 
+  app.querySelectorAll<HTMLButtonElement>("[data-reextract-project-dir]").forEach((button) => {
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      void reextractHistoryProject(button.dataset.reextractProjectDir ?? "").catch((error) => {
+        recordFrontendError("reextractProject", error);
+        render();
+      });
+    });
+  });
+
   app.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("[data-field]").forEach((field) => {
     field.addEventListener("input", () => updateChapterFromField(field));
   });
@@ -556,8 +570,8 @@ async function handleAction(action: string, element: HTMLElement) {
       return saveSettings();
     case "preview-voice":
       return previewVoice();
-    case "regenerate":
-      return regenerateDraft();
+    case "analyze-markdown":
+      return analyzeMarkdown();
     case "set-markdown-mode":
       setMarkdownMode(element.dataset.mode);
       return;
@@ -660,6 +674,42 @@ async function deleteHistoryProject(projectDir: string) {
   render();
 }
 
+async function reextractHistoryProject(projectDir: string) {
+  if (!projectDir || !state.settings) return;
+
+  const project = state.projects.find((item) => item.projectDir === projectDir);
+  const projectName = project?.projectName ?? projectDir;
+  const keepLeadingNumber = state.settings.keepLeadingNumber;
+  const confirmed = await confirm(
+    `确定重新提取项目“${projectName}”？\n\n将从原始 PDF/DOCX 重新生成 Markdown，并覆盖当前待合成章节草稿，无法撤销。`,
+    {
+      title: "重新提取正文",
+      kind: "warning",
+      okLabel: "重新提取",
+      cancelLabel: "取消",
+    },
+  );
+  if (!confirmed) return;
+
+  await runTask(async () => {
+    await syncSettingsBeforeProjectScan();
+    const reextractingActiveProject = state.activeProject?.summary.projectDir === projectDir;
+    if (reextractingActiveProject) {
+      window.clearTimeout(saveTimer);
+      saveTimer = undefined;
+    }
+    const updatedProject = await invoke<ProjectDraft>("reextract_project", {
+      projectDir,
+      keepLeadingNumber,
+    });
+    if (reextractingActiveProject) {
+      state.activeProject = updatedProject;
+    }
+    state.projects = await invoke<ProjectSummary[]>("scan_projects");
+  }, "正文已重新提取");
+  render();
+}
+
 async function pickWorkspace() {
   const defaultPath = state.settings?.workspaceDir.trim();
   const selected = await open({
@@ -696,17 +746,24 @@ async function previewVoice() {
   render();
 }
 
-async function regenerateDraft() {
+async function analyzeMarkdown() {
   if (!state.activeProject || !state.settings) return;
-  const confirmed = window.confirm("重新生成会覆盖当前章节草稿。");
+  const projectDir = state.activeProject.summary.projectDir;
+  const keepLeadingNumber = state.settings.keepLeadingNumber;
+  const confirmed = await confirm("自动分析会覆盖当前待合成章节草稿。", {
+    title: "自动分析 Markdown",
+    kind: "warning",
+    okLabel: "自动分析",
+    cancelLabel: "取消",
+  });
   if (!confirmed) return;
 
   await runTask(async () => {
     state.activeProject = await invoke<ProjectDraft>("regenerate_draft", {
-      projectDir: state.activeProject?.summary.projectDir,
-      keepLeadingNumber: state.settings?.keepLeadingNumber,
+      projectDir,
+      keepLeadingNumber,
     });
-  }, "草稿已重新生成");
+  }, "章节已自动分析");
   render();
 }
 

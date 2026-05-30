@@ -72,6 +72,18 @@ pub fn delete_project(app: tauri::AppHandle, project_dir: String) -> Result<(), 
 }
 
 #[tauri::command]
+pub async fn reextract_project(
+    app: tauri::AppHandle,
+    project_dir: String,
+    keep_leading_number: bool,
+) -> Result<ProjectDraft, String> {
+    into_command_result(
+        "command.reextract_project",
+        services::reextract_project(app, project_dir, keep_leading_number).await,
+    )
+}
+
+#[tauri::command]
 pub fn regenerate_draft(
     project_dir: String,
     keep_leading_number: bool,

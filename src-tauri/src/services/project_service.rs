@@ -4,13 +4,14 @@ use std::{
 };
 
 use crate::{
-    domain::{ProjectDraft, ProjectSummary},
+    domain::{ChaptersDraft, ProjectDraft, ProjectSummary},
     error::{AppError, AppResult},
     infra::{
         convert_docx_to_markdown, convert_pdf_to_markdown, copy_original_file,
         create_chapters_draft, create_project_dirs, dated_project_name_from_source, log_info,
-        normalize_imported_markdown, open_project, path_to_string, read_settings, scan_projects,
-        write_chapters, write_markdown, CHAPTERS_FILE, MARKDOWN_FILE,
+        normalize_imported_markdown, open_project, path_to_string, project_name_from_source,
+        read_chapters, read_settings, scan_projects, write_chapters, write_markdown, CHAPTERS_FILE,
+        MARKDOWN_FILE, ORIGINAL_DIR,
     },
 };
 
@@ -36,7 +37,7 @@ pub fn open_existing_project(project_dir: String) -> AppResult<ProjectDraft> {
 pub fn delete_project(app: &tauri::AppHandle, project_dir: String) -> AppResult<()> {
     let settings = read_settings(app)?;
     let target =
-        resolve_deletable_project_dir(Path::new(&settings.workspace_dir), Path::new(&project_dir))?;
+        resolve_workspace_project_dir(Path::new(&settings.workspace_dir), Path::new(&project_dir))?;
 
     log_info(
         "project.delete.start",
@@ -52,6 +53,63 @@ pub fn delete_project(app: &tauri::AppHandle, project_dir: String) -> AppResult<
         format!("project_dir={}", target.display()),
     );
     Ok(())
+}
+
+pub async fn reextract_project(
+    app: tauri::AppHandle,
+    project_dir: String,
+    keep_leading_number: bool,
+) -> AppResult<ProjectDraft> {
+    tauri::async_runtime::spawn_blocking(move || {
+        reextract_project_sync(&app, project_dir, keep_leading_number)
+    })
+    .await
+    .map_err(|error| AppError::Join(format!("{error:?}")))?
+}
+
+fn reextract_project_sync(
+    app: &tauri::AppHandle,
+    project_dir: String,
+    keep_leading_number: bool,
+) -> AppResult<ProjectDraft> {
+    let settings = read_settings(app)?;
+    let project_dir =
+        resolve_workspace_project_dir(Path::new(&settings.workspace_dir), Path::new(&project_dir))?;
+    let existing = read_chapters(&project_dir)?;
+    let source_path = resolve_project_source_path(&project_dir, &existing)?;
+
+    log_info(
+        "project.reextract.start",
+        format!(
+            "workspace_dir={}; project_dir={}; source_path={}; keep_leading_number={keep_leading_number}",
+            settings.workspace_dir,
+            project_dir.display(),
+            source_path.display()
+        ),
+    );
+
+    let markdown = convert_source_to_markdown(&source_path)?;
+    let project_name = if existing.project_name.trim().is_empty() {
+        project_name_from_source(&source_path)?
+    } else {
+        existing.project_name.clone()
+    };
+    let mut draft =
+        create_chapters_draft(&source_path, project_name, &markdown, keep_leading_number)?;
+    let chapter_count = draft.chapters.len();
+    write_markdown(&project_dir, &markdown)?;
+    write_chapters(&project_dir, &mut draft)?;
+
+    log_info(
+        "project.reextract.success",
+        format!(
+            "project_dir={}; source_path={}; chapter_count={chapter_count}",
+            project_dir.display(),
+            source_path.display()
+        ),
+    );
+
+    open_project(&project_dir)
 }
 
 pub async fn import_document(
@@ -127,7 +185,7 @@ fn convert_source_to_markdown(source_path: &Path) -> AppResult<String> {
     }
 }
 
-fn resolve_deletable_project_dir(workspace_dir: &Path, project_dir: &Path) -> AppResult<PathBuf> {
+fn resolve_workspace_project_dir(workspace_dir: &Path, project_dir: &Path) -> AppResult<PathBuf> {
     if !project_dir.is_dir() {
         return Err(AppError::ProjectNotFound(project_dir.to_path_buf()));
     }
@@ -136,12 +194,12 @@ fn resolve_deletable_project_dir(workspace_dir: &Path, project_dir: &Path) -> Ap
     let project_dir = project_dir.canonicalize()?;
 
     if project_dir == workspace_dir {
-        return Err(AppError::InvalidInput("不能删除工作区根目录".to_string()));
+        return Err(AppError::InvalidInput("不能操作工作区根目录".to_string()));
     }
 
     if project_dir.parent() != Some(workspace_dir.as_path()) {
         return Err(AppError::InvalidInput(
-            "只能删除当前工作区下的项目目录".to_string(),
+            "只能操作当前工作区下的项目目录".to_string(),
         ));
     }
 
@@ -152,6 +210,26 @@ fn resolve_deletable_project_dir(workspace_dir: &Path, project_dir: &Path) -> Ap
     }
 
     Ok(project_dir)
+}
+
+fn resolve_project_source_path(project_dir: &Path, existing: &ChaptersDraft) -> AppResult<PathBuf> {
+    let source_path = PathBuf::from(&existing.source_path);
+    if source_path.is_file() {
+        return Ok(source_path);
+    }
+
+    let copied_source_path = project_dir
+        .join(ORIGINAL_DIR)
+        .join(existing.source_file_name.trim());
+    if copied_source_path.is_file() {
+        return Ok(copied_source_path);
+    }
+
+    Err(AppError::InvalidInput(format!(
+        "原始文件不存在：{}；项目副本也不存在：{}",
+        source_path.display(),
+        copied_source_path.display()
+    )))
 }
 
 #[cfg(test)]
@@ -184,7 +262,7 @@ mod tests {
         let project_dir = create_project(&workspace, "260530_Alpha");
 
         let resolved =
-            resolve_deletable_project_dir(&workspace, &project_dir).expect("resolve project dir");
+            resolve_workspace_project_dir(&workspace, &project_dir).expect("resolve project dir");
 
         assert_eq!(resolved, project_dir.canonicalize().expect("canonicalize"));
         fs::remove_dir_all(workspace).expect("cleanup");
@@ -195,9 +273,9 @@ mod tests {
         let workspace = test_workspace();
         fs::create_dir_all(&workspace).expect("create workspace");
 
-        let error = resolve_deletable_project_dir(&workspace, &workspace).expect_err("reject root");
+        let error = resolve_workspace_project_dir(&workspace, &workspace).expect_err("reject root");
 
-        assert!(error.to_string().contains("不能删除工作区根目录"));
+        assert!(error.to_string().contains("不能操作工作区根目录"));
         fs::remove_dir_all(workspace).expect("cleanup");
     }
 
@@ -209,9 +287,37 @@ mod tests {
         let nested_project = create_project(&nested_parent, "nested");
 
         let error =
-            resolve_deletable_project_dir(&workspace, &nested_project).expect_err("reject nested");
+            resolve_workspace_project_dir(&workspace, &nested_project).expect_err("reject nested");
 
-        assert!(error.to_string().contains("只能删除当前工作区下的项目目录"));
+        assert!(error.to_string().contains("只能操作当前工作区下的项目目录"));
+        fs::remove_dir_all(workspace).expect("cleanup");
+    }
+
+    #[test]
+    fn resolves_copied_original_when_source_path_is_missing() {
+        let workspace = test_workspace();
+        let project_dir = create_project(&workspace, "260530_Alpha");
+        let original_dir = project_dir.join(ORIGINAL_DIR);
+        fs::create_dir_all(&original_dir).expect("create original dir");
+        let copied_source_path = original_dir.join("Alpha.pdf");
+        fs::File::create(&copied_source_path)
+            .expect("create copied source")
+            .write_all(b"%PDF")
+            .expect("write copied source");
+        let draft = ChaptersDraft {
+            source_path: workspace.join("missing.pdf").to_string_lossy().to_string(),
+            source_file_name: "Alpha.pdf".to_string(),
+            project_name: "260530_Alpha".to_string(),
+            source_markdown_hash: "hash".to_string(),
+            keep_leading_number: false,
+            updated_at: "2026-05-30T00:00:00Z".to_string(),
+            chapters: Vec::new(),
+        };
+
+        let resolved =
+            resolve_project_source_path(&project_dir, &draft).expect("resolve copied source");
+
+        assert_eq!(resolved, copied_source_path);
         fs::remove_dir_all(workspace).expect("cleanup");
     }
 }
