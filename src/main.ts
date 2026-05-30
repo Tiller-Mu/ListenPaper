@@ -154,7 +154,7 @@ async function bootstrap() {
 async function loadVoices() {
   try {
     state.voices = await invoke<VoiceOption[]>("list_edge_voices");
-    ensureEnglishVoiceSelected();
+    ensureSupportedVoiceSelected();
     render();
   } catch (error) {
     state.message = "音色列表暂不可用";
@@ -253,7 +253,7 @@ function render() {
   createIcons({ icons });
 }
 
-function ensureEnglishVoiceSelected() {
+function ensureSupportedVoiceSelected() {
   if (!state.settings || state.voices.length === 0) return;
   const selectedExists = state.voices.some((voice) => voice.id === state.settings?.tts.voiceId);
   if (!selectedExists) {
@@ -339,7 +339,7 @@ function renderSettingsPanel() {
       <label>
         <span>工作区</span>
         <div class="inline-input">
-          <input data-settings="workspaceDir" value="${escapeAttribute(settings.workspaceDir)}" />
+          <input class="readonly-path" data-settings="workspaceDir" value="${escapeAttribute(settings.workspaceDir)}" readonly />
           <button class="icon-button subtle" data-action="pick-workspace" title="选择目录" aria-label="选择目录">
             <i data-lucide="folder-open"></i>
           </button>
@@ -548,6 +548,7 @@ async function importFile() {
   if (typeof selected !== "string") return;
 
   await runTask(async () => {
+    await syncSettingsBeforeProjectScan();
     state.activeProject = await invoke<ProjectDraft>("import_document", {
       sourcePath: selected,
     });
@@ -556,11 +557,19 @@ async function importFile() {
   render();
 }
 
-async function refreshProjects() {
+async function refreshProjects(message = "历史已刷新") {
   await runTask(async () => {
+    await syncSettingsBeforeProjectScan();
     state.projects = await invoke<ProjectSummary[]>("scan_projects");
-  }, "历史已刷新");
+  }, message);
   render();
+}
+
+async function syncSettingsBeforeProjectScan() {
+  if (!state.settings) return;
+  state.settings = await invoke<AppSettings>("save_app_settings", {
+    settings: state.settings,
+  });
 }
 
 async function openProject(projectDir: string) {
@@ -581,14 +590,13 @@ async function pickWorkspace() {
   if (!state.settings || typeof selected !== "string") return;
   state.settings.workspaceDir = selected;
   render();
+  await refreshProjects("工作区已更新");
 }
 
 async function saveSettings() {
   if (!state.settings) return;
   await runTask(async () => {
-    state.settings = await invoke<AppSettings>("save_app_settings", {
-      settings: state.settings,
-    });
+    await syncSettingsBeforeProjectScan();
     state.projects = await invoke<ProjectSummary[]>("scan_projects");
   }, "设置已保存");
   render();

@@ -10,7 +10,7 @@ pub async fn list_edge_voices() -> AppResult<Vec<VoiceOption>> {
 
     Ok(voices
         .into_iter()
-        .filter(|voice| is_english_locale(voice.locale.as_deref()))
+        .filter(|voice| is_supported_voice_locale(voice.locale.as_deref()))
         .map(|voice| VoiceOption {
             id: voice
                 .short_name
@@ -23,9 +23,12 @@ pub async fn list_edge_voices() -> AppResult<Vec<VoiceOption>> {
         .collect())
 }
 
-fn is_english_locale(locale: Option<&str>) -> bool {
+fn is_supported_voice_locale(locale: Option<&str>) -> bool {
     locale
-        .map(|value| value.to_ascii_lowercase().starts_with("en-"))
+        .map(|value| {
+            let lower = value.to_ascii_lowercase();
+            lower.starts_with("en-") || lower.starts_with("zh-")
+        })
         .unwrap_or(false)
 }
 
