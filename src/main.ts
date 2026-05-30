@@ -162,7 +162,7 @@ async function loadVoices() {
     render();
   } catch (error) {
     state.message = "音色列表暂不可用";
-    state.error = stringifyError(error);
+    recordFrontendError("loadVoices", error);
     render();
   }
 }
@@ -419,13 +419,20 @@ function bindDomEvents() {
   app.querySelectorAll<HTMLElement>("[data-action]").forEach((element) => {
     element.addEventListener("click", (event) => {
       event.preventDefault();
-      void handleAction((element as HTMLElement).dataset.action ?? "", element);
+      const action = (element as HTMLElement).dataset.action ?? "";
+      void handleAction(action, element).catch((error) => {
+        recordFrontendError(`action.${action}`, error);
+        render();
+      });
     });
   });
 
   app.querySelectorAll<HTMLButtonElement>("[data-project-dir]").forEach((button) => {
     button.addEventListener("click", () => {
-      void openProject(button.dataset.projectDir ?? "");
+      void openProject(button.dataset.projectDir ?? "").catch((error) => {
+        recordFrontendError("openProject", error);
+        render();
+      });
     });
   });
 
@@ -707,28 +714,34 @@ async function synthesizeAll() {
   const project = state.activeProject;
   if (!project) return;
 
-  await saveDraftNow();
-  state.synthesizingAll = true;
-  render();
+  try {
+    await saveDraftNow();
+    state.synthesizingAll = true;
+    render();
 
-  for (const chapter of [...project.draft.chapters]) {
-    await synthesizeChapter(chapter.id, false);
+    for (const chapter of [...project.draft.chapters]) {
+      await synthesizeChapter(chapter.id, false);
+    }
+
+    state.message = "全部合成完成";
+  } catch (error) {
+    recordFrontendError("synthesizeAll", error);
+  } finally {
+    state.synthesizingAll = false;
+    render();
   }
-
-  state.synthesizingAll = false;
-  state.message = "全部合成完成";
-  render();
 }
 
 async function synthesizeChapter(chapterId: string, rerender = true) {
   if (!state.activeProject || !state.settings) return;
-  await saveDraftNow();
-
-  const chapter = state.activeProject.draft.chapters.find((item) => item.id === chapterId);
-  if (chapter) chapter.status = "synthesizing";
-  render();
 
   try {
+    await saveDraftNow();
+
+    const chapter = state.activeProject.draft.chapters.find((item) => item.id === chapterId);
+    if (chapter) chapter.status = "synthesizing";
+    render();
+
     const updated = await invoke<ChapterDraft>("synthesize_chapter", {
       projectDir: state.activeProject.summary.projectDir,
       chapterId,
@@ -743,7 +756,7 @@ async function synthesizeChapter(chapterId: string, rerender = true) {
   } catch (error) {
     const failed = state.activeProject.draft.chapters.find((item) => item.id === chapterId);
     if (failed) failed.status = "failed";
-    state.error = stringifyError(error);
+    recordFrontendError("synthesizeChapter", error);
   }
 
   if (rerender) render();
@@ -792,7 +805,10 @@ function updateSettingsFromField(field: HTMLInputElement | HTMLTextAreaElement |
 function scheduleDraftSave() {
   window.clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => {
-    void saveDraftNow();
+    void saveDraftNow().catch((error) => {
+      recordFrontendError("draft.autosave", error);
+      render();
+    });
   }, 700);
 }
 
@@ -815,7 +831,7 @@ async function runTask(task: () => Promise<void>, successMessage: string) {
     state.message = successMessage;
     state.error = "";
   } catch (error) {
-    state.error = stringifyError(error);
+    recordFrontendError(`task.${successMessage}`, error);
   } finally {
     state.loading = false;
   }
@@ -849,7 +865,9 @@ function playPreview(preview: AudioPreview) {
       previewUrl = undefined;
     }
   });
-  void audio.play();
+  void audio.play().catch((error) => {
+    recordFrontendError("preview.play", error);
+  });
 }
 
 function activeTitle() {
@@ -954,6 +972,20 @@ function statusLabel(status: SynthesisStatus) {
 function stringifyError(error: unknown) {
   if (error instanceof Error) return error.message;
   return String(error);
+}
+
+function recordFrontendError(action: string, error: unknown) {
+  const message = stringifyError(error);
+  state.error = message;
+  void logFrontendEvent("error", action, message);
+}
+
+async function logFrontendEvent(level: "error" | "warn" | "info", action: string, message: string) {
+  try {
+    await invoke("log_frontend_event", { level, action, message });
+  } catch (logError) {
+    console.error("前端日志写入失败", logError, { level, action, message });
+  }
 }
 
 function escapeHtml(value: string) {

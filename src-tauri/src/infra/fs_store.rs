@@ -11,6 +11,8 @@ use crate::{
     error::{AppError, AppResult},
 };
 
+use super::log_warn;
+
 pub const PORTABLE_DATA_DIR: &str = "data";
 pub const SETTINGS_FILE: &str = "settings.json";
 pub const ORIGINAL_DIR: &str = "original";
@@ -94,8 +96,15 @@ pub fn scan_projects(workspace_dir: &Path) -> AppResult<Vec<ProjectSummary>> {
             continue;
         }
 
-        let Ok(mut draft) = read_chapters(&project_dir) else {
-            continue;
+        let mut draft = match read_chapters(&project_dir) {
+            Ok(draft) => draft,
+            Err(error) => {
+                log_warn(
+                    "scan_projects.skip_invalid_project",
+                    format!("project_dir={}; error={error}", project_dir.display()),
+                );
+                continue;
+            }
         };
         draft.reset_transient_statuses();
         projects.push(draft.summary(path_to_string(&project_dir)));

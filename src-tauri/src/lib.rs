@@ -6,7 +6,9 @@ mod services;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    infra::init_logging();
+
+    let result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
@@ -20,8 +22,13 @@ pub fn run() {
             commands::list_edge_voices,
             commands::preview_voice,
             commands::synthesize_chapter,
+            commands::log_frontend_event,
             commands::greet
         ])
-        .run(tauri::generate_context!())
-        .expect("failed to run ListenPaper application");
+        .run(tauri::generate_context!());
+
+    if let Err(error) = result {
+        infra::log_error("app.run", format!("Tauri 运行失败：{error}"));
+        panic!("failed to run ListenPaper application: {error}");
+    }
 }

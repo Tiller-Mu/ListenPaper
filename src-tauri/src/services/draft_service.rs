@@ -4,8 +4,8 @@ use crate::{
     domain::{ChaptersDraft, ProjectDraft},
     error::AppResult,
     infra::{
-        create_chapters_draft, normalize_imported_markdown, open_project, project_name_from_source,
-        read_chapters, write_chapters, MARKDOWN_FILE,
+        create_chapters_draft, log_info, normalize_imported_markdown, open_project,
+        project_name_from_source, read_chapters, write_chapters, MARKDOWN_FILE,
     },
 };
 
@@ -17,6 +17,13 @@ pub fn save_draft(project_dir: String, mut draft: ChaptersDraft) -> AppResult<Pr
 
 pub fn regenerate_draft(project_dir: String, keep_leading_number: bool) -> AppResult<ProjectDraft> {
     let project_dir = Path::new(&project_dir);
+    log_info(
+        "draft.regenerate.start",
+        format!(
+            "project_dir={}; keep_leading_number={keep_leading_number}",
+            project_dir.display()
+        ),
+    );
     let existing = read_chapters(project_dir)?;
     let source_path = Path::new(&existing.source_path);
     let stored_markdown = fs::read_to_string(project_dir.join(MARKDOWN_FILE))?;
@@ -32,7 +39,15 @@ pub fn regenerate_draft(project_dir: String, keep_leading_number: bool) -> AppRe
     };
     let mut draft =
         create_chapters_draft(source_path, project_name, &markdown, keep_leading_number)?;
+    let chapter_count = draft.chapters.len();
     write_chapters(project_dir, &mut draft)?;
+    log_info(
+        "draft.regenerate.success",
+        format!(
+            "project_dir={}; chapter_count={chapter_count}",
+            project_dir.display()
+        ),
+    );
     open_project(project_dir)
 }
 

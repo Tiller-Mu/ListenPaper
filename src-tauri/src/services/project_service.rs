@@ -5,7 +5,7 @@ use crate::{
     error::{AppError, AppResult},
     infra::{
         convert_docx_to_markdown, convert_pdf_to_markdown, copy_original_file,
-        create_chapters_draft, create_project_dirs, dated_project_name_from_source,
+        create_chapters_draft, create_project_dirs, dated_project_name_from_source, log_info,
         normalize_imported_markdown, open_project, path_to_string, read_settings, scan_projects,
         write_chapters, write_markdown,
     },
@@ -13,10 +13,20 @@ use crate::{
 
 pub fn scan_history(app: &tauri::AppHandle) -> AppResult<Vec<ProjectSummary>> {
     let settings = read_settings(app)?;
-    scan_projects(Path::new(&settings.workspace_dir))
+    let projects = scan_projects(Path::new(&settings.workspace_dir))?;
+    log_info(
+        "project.scan",
+        format!(
+            "workspace_dir={}; project_count={}",
+            settings.workspace_dir,
+            projects.len()
+        ),
+    );
+    Ok(projects)
 }
 
 pub fn open_existing_project(project_dir: String) -> AppResult<ProjectDraft> {
+    log_info("project.open", format!("project_dir={project_dir}"));
     open_project(Path::new(&project_dir))
 }
 
@@ -40,6 +50,14 @@ fn import_document_sync(app: &tauri::AppHandle, source_path: String) -> AppResul
 
     let settings = read_settings(app)?;
     let project_name = dated_project_name_from_source(&source_path)?;
+    log_info(
+        "project.import.start",
+        format!(
+            "source_path={}; workspace_dir={}; project_name={project_name}",
+            source_path.display(),
+            settings.workspace_dir
+        ),
+    );
     let project_dir = create_project_dirs(Path::new(&settings.workspace_dir), &project_name)?;
     let copied_source = copy_original_file(&source_path, &project_dir)?;
     let markdown = convert_source_to_markdown(&source_path)?;
@@ -59,6 +77,14 @@ fn import_document_sync(app: &tauri::AppHandle, source_path: String) -> AppResul
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
         .unwrap_or(project.draft.source_file_name);
+    log_info(
+        "project.import.success",
+        format!(
+            "project_dir={}; chapter_count={}",
+            project.summary.project_dir,
+            project.draft.chapters.len()
+        ),
+    );
     Ok(project)
 }
 
