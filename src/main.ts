@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { createIcons, icons } from "lucide";
+import MarkdownIt from "markdown-it";
 import "./styles.css";
 
 type SynthesisStatus = "idle" | "queued" | "synthesizing" | "success" | "failed";
@@ -68,6 +69,9 @@ type ProjectDraft = {
   draft: ChaptersDraft;
 };
 
+type PanelRatios = [number, number, number];
+type MarkdownMode = "preview" | "source";
+
 type VoiceOption = {
   id: string;
   name: string;
@@ -89,11 +93,29 @@ type AppState = {
   loading: boolean;
   synthesizingAll: boolean;
   settingsOpen: boolean;
+  markdownMode: MarkdownMode;
   message: string;
   error: string;
 };
 
 const appRoot = document.querySelector<HTMLDivElement>("#app");
+const PANEL_RATIOS_STORAGE_KEY = "listenpaper.workspacePanelRatios";
+const DEFAULT_PANEL_RATIOS: PanelRatios = [0.3, 1, 1];
+const PANEL_MIN_WIDTHS = [170, 300, 320] as const;
+const markdownRenderer = new MarkdownIt({
+  breaks: true,
+  html: false,
+  linkify: true,
+});
+markdownRenderer.renderer.rules.image = (tokens, index, options, _env, self) => {
+  const token = tokens[index];
+  const src = token.attrGet("src") ?? "";
+  const alt = self.renderInlineAsText(token.children ?? [], options, _env);
+  const label = alt || src || "图片";
+  const href = src ? ` <code>${escapeHtml(src)}</code>` : "";
+
+  return `<span class="markdown-image-placeholder">[图片: ${escapeHtml(label)}]${href}</span>`;
+};
 
 if (!appRoot) {
   throw new Error("App root element was not found.");
@@ -107,12 +129,14 @@ const state: AppState = {
   loading: false,
   synthesizingAll: false,
   settingsOpen: false,
+  markdownMode: "preview",
   message: "准备就绪",
   error: "",
 };
 
 let saveTimer: number | undefined;
 let previewUrl: string | undefined;
+let panelRatios = loadPanelRatios();
 const app = appRoot;
 
 bootstrap();
@@ -158,31 +182,39 @@ function render() {
         </div>
       </header>
 
-      <main class="workspace">
-        <aside class="left-pane">
-          <section class="panel history-panel">
-            <div class="panel-header">
-              <h2>历史</h2>
-              <span>${state.projects.length}</span>
-            </div>
-            <div class="history-list">
-              ${state.projects.map(renderHistoryItem).join("") || `<p class="empty">暂无记录</p>`}
-            </div>
-          </section>
+      <main class="workspace" style="${workspaceGridStyle()}">
+        <section class="panel history-panel" data-panel="history">
+          <div class="panel-header">
+            <h2>历史</h2>
+            <span>${state.projects.length}</span>
+          </div>
+          <div class="history-list">
+            ${state.projects.map(renderHistoryItem).join("") || `<p class="empty">暂无记录</p>`}
+          </div>
+        </section>
 
-          <section class="panel markdown-panel">
-            <div class="panel-header">
-              <h2>Markdown</h2>
+        <div class="column-resizer" data-resizer-index="0" role="separator" aria-orientation="vertical" title="拖动调整栏宽"></div>
+
+        <section class="panel markdown-panel" data-panel="markdown">
+          <div class="panel-header">
+            <h2>Markdown</h2>
+            <div class="markdown-header-actions">
+              <div class="segmented-control" role="tablist" aria-label="Markdown 显示模式">
+                <button class="segment-button ${state.markdownMode === "preview" ? "is-active" : ""}" data-action="set-markdown-mode" data-mode="preview" role="tab" aria-selected="${state.markdownMode === "preview"}">预览</button>
+                <button class="segment-button ${state.markdownMode === "source" ? "is-active" : ""}" data-action="set-markdown-mode" data-mode="source" role="tab" aria-selected="${state.markdownMode === "source"}">源码</button>
+              </div>
               <button class="text-button" data-action="regenerate" ${disableWithoutProject()}>
                 <i data-lucide="wand-sparkles"></i>
                 <span>重新生成</span>
               </button>
             </div>
-            <pre>${escapeHtml(state.activeProject?.markdown ?? "")}</pre>
-          </section>
-        </aside>
+          </div>
+          ${renderMarkdownContent()}
+        </section>
 
-        <section class="main-pane">
+        <div class="column-resizer" data-resizer-index="1" role="separator" aria-orientation="vertical" title="拖动调整栏宽"></div>
+
+        <section class="main-pane" data-panel="chapters">
           <div class="panel-header sticky-header">
             <div>
               <h2>章节</h2>
@@ -203,9 +235,9 @@ function render() {
             ${state.activeProject ? renderChapters(state.activeProject.draft.chapters) : renderEmptyWorkspace()}
           </div>
         </section>
-
-        ${state.settingsOpen ? renderSettingsPanel() : ""}
       </main>
+
+      ${state.settingsOpen ? renderSettingsPanel() : ""}
 
       <footer class="statusbar">
         <span>${escapeHtml(state.error || state.message)}</span>
@@ -215,6 +247,7 @@ function render() {
   `;
 
   bindDomEvents();
+  bindWorkspaceResizeEvents();
   createIcons({ icons });
 }
 
@@ -389,6 +422,71 @@ function bindDomEvents() {
   });
 }
 
+function renderMarkdownContent() {
+  const markdown = state.activeProject?.markdown ?? "";
+  if (!markdown.trim()) {
+    return `<div class="markdown-empty">暂无 Markdown</div>`;
+  }
+
+  if (state.markdownMode === "source") {
+    return `<pre class="markdown-source">${escapeHtml(markdown)}</pre>`;
+  }
+
+  return `<div class="markdown-preview">${markdownRenderer.render(markdown)}</div>`;
+}
+
+function bindWorkspaceResizeEvents() {
+  app.querySelectorAll<HTMLElement>("[data-resizer-index]").forEach((resizer) => {
+    resizer.addEventListener("pointerdown", (event) => {
+      startPanelResize(event, Number(resizer.dataset.resizerIndex));
+    });
+  });
+}
+
+function startPanelResize(event: PointerEvent, index: number) {
+  if (index !== 0 && index !== 1) return;
+
+  const workspace = app.querySelector<HTMLElement>(".workspace");
+  const panels = Array.from(app.querySelectorAll<HTMLElement>("[data-panel]"));
+  if (!workspace || panels.length !== 3) return;
+
+  event.preventDefault();
+  const resizer = event.currentTarget as HTMLElement;
+  const startX = event.clientX;
+  const startWidths = panels.map((panel) => panel.getBoundingClientRect().width) as PanelRatios;
+  const pairTotal = startWidths[index] + startWidths[index + 1];
+  const minLeft = PANEL_MIN_WIDTHS[index];
+  const minRight = PANEL_MIN_WIDTHS[index + 1];
+
+  resizer.classList.add("is-dragging");
+  document.body.classList.add("is-resizing");
+  resizer.setPointerCapture(event.pointerId);
+
+  const handlePointerMove = (moveEvent: PointerEvent) => {
+    moveEvent.preventDefault();
+    const delta = moveEvent.clientX - startX;
+    const leftWidth = clamp(startWidths[index] + delta, minLeft, Math.max(minLeft, pairTotal - minRight));
+    const nextWidths = [...startWidths] as PanelRatios;
+    nextWidths[index] = leftWidth;
+    nextWidths[index + 1] = Math.max(minRight, pairTotal - leftWidth);
+    panelRatios = widthsToRatios(nextWidths);
+    applyWorkspaceGrid(workspace);
+  };
+
+  const finishResize = () => {
+    resizer.classList.remove("is-dragging");
+    document.body.classList.remove("is-resizing");
+    savePanelRatios();
+    document.removeEventListener("pointermove", handlePointerMove);
+    document.removeEventListener("pointerup", finishResize);
+    document.removeEventListener("pointercancel", finishResize);
+  };
+
+  document.addEventListener("pointermove", handlePointerMove);
+  document.addEventListener("pointerup", finishResize, { once: true });
+  document.addEventListener("pointercancel", finishResize, { once: true });
+}
+
 async function handleAction(action: string, element: HTMLElement) {
   switch (action) {
     case "import":
@@ -407,6 +505,9 @@ async function handleAction(action: string, element: HTMLElement) {
       return previewVoice();
     case "regenerate":
       return regenerateDraft();
+    case "set-markdown-mode":
+      setMarkdownMode(element.dataset.mode);
+      return;
     case "add-chapter":
       addChapter();
       return;
@@ -419,6 +520,12 @@ async function handleAction(action: string, element: HTMLElement) {
     case "synthesize-chapter":
       return handleChapterAction(action, element);
   }
+}
+
+function setMarkdownMode(mode: string | undefined) {
+  if (mode !== "preview" && mode !== "source") return;
+  state.markdownMode = mode;
+  render();
 }
 
 async function importFile() {
@@ -700,6 +807,62 @@ function disableWithoutProject() {
 
 function disableWithoutProjectOrBusy() {
   return state.activeProject && !state.synthesizingAll ? "" : "disabled";
+}
+
+function workspaceGridStyle() {
+  return `grid-template-columns: ${workspaceGridTemplate()}`;
+}
+
+function workspaceGridTemplate() {
+  const [history, markdown, chapters] = panelRatios.map(formatRatio);
+  return `minmax(${PANEL_MIN_WIDTHS[0]}px, ${history}fr) 8px minmax(${PANEL_MIN_WIDTHS[1]}px, ${markdown}fr) 8px minmax(${PANEL_MIN_WIDTHS[2]}px, ${chapters}fr)`;
+}
+
+function applyWorkspaceGrid(workspace: HTMLElement) {
+  workspace.style.gridTemplateColumns = workspaceGridTemplate();
+}
+
+function loadPanelRatios(): PanelRatios {
+  try {
+    const raw = localStorage.getItem(PANEL_RATIOS_STORAGE_KEY);
+    if (!raw) return DEFAULT_PANEL_RATIOS;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed) || parsed.length !== 3) return DEFAULT_PANEL_RATIOS;
+    const ratios = parsed.map(Number);
+    if (ratios.some((value) => !Number.isFinite(value) || value <= 0)) {
+      return DEFAULT_PANEL_RATIOS;
+    }
+    return ratios as PanelRatios;
+  } catch {
+    return DEFAULT_PANEL_RATIOS;
+  }
+}
+
+function savePanelRatios() {
+  try {
+    localStorage.setItem(
+      PANEL_RATIOS_STORAGE_KEY,
+      JSON.stringify(panelRatios.map((ratio) => Number(ratio.toFixed(4)))),
+    );
+  } catch {
+    state.message = "栏宽已调整";
+  }
+}
+
+function widthsToRatios(widths: PanelRatios): PanelRatios {
+  const totalWidth = widths.reduce((sum, width) => sum + width, 0);
+  const totalRatio = DEFAULT_PANEL_RATIOS.reduce((sum, ratio) => sum + ratio, 0);
+  if (totalWidth <= 0) return DEFAULT_PANEL_RATIOS;
+
+  return widths.map((width) => Math.max(0.1, (width / totalWidth) * totalRatio)) as PanelRatios;
+}
+
+function formatRatio(value: number) {
+  return Number(value.toFixed(4)).toString();
+}
+
+function clamp(value: number, min: number, max: number) {
+  return Math.min(Math.max(value, min), max);
 }
 
 function statusLabel(status: SynthesisStatus) {
