@@ -7,7 +7,7 @@ ListenPaper 第一版采用 Tauri + Rust + Web 前端架构。Rust 后端负责�
 设计目标：
 
 - 绿色软件优先：默认项目产物落在应用可执行文件所在目录的 `data/` 下，`settings.json` 放在可执行文件同级目录。
-- 本地日志优先：运行日志落在应用可执行文件所在目录的 `logs/` 下，并按本地日期拆分。
+- 本地日志优先：运行日志落在应用可执行文件所在目录的 `logs/` 下，并按本地日期拆分，同时同步输出到控制台。
 - 单文件流程优先：一次只处理一个 DOCX 或 PDF。
 - 草稿优先：自动解析只生成初稿，最终内容以用户编辑的 `chapters.json` 为准。
 - 引擎可扩展：第一版只实现 Edge TTS，但保留 Azure、讯飞等引擎配置和接口扩展点。
@@ -120,7 +120,7 @@ Tauri command 统一放在 `commands.rs`，只做薄封装：
 
 - `fs_store.rs`：工作区目录、项目目录、文件读写、文件名清洗。
 - `docx_converter.rs`：基于 `office_oxide` 转 Markdown。
-- `pdf_converter.rs`：基于 `pdf_text_extract` 转 Markdown。
+- `pdf_converter.rs`：基于 LiteParse + vendored PDFium 提取文字版 PDF 文本，OCR 默认关闭。
 - `markdown_parser.rs`：基于 `pulldown-cmark` 解析 Markdown 标题/段落，业务层做英文段落过滤和开头序号处理。
 - `edge_tts.rs`：基于 `msedge-tts` 获取音色和合成音频。
 - `audio_writer.rs`：音频字节写入、重名处理、扩展名处理。
@@ -313,10 +313,11 @@ DOCX：
 
 PDF：
 
-- 使用 `pdf_text_extract`。
-- 优先调用 Markdown 输出。
-- 如果 Markdown 输出结构差，可以退回 text 输出并做最小段落整理。
-- 不做 OCR。
+- 使用 LiteParse + PDFium。
+- PDFium 构建和运行文件放在 `lib/pdfium/`，由 Cargo 配置显式指定 include/lib 目录。
+- 构建时把 `lib/pdfium/bin/pdfium.dll` 复制到当前 profile 的可执行文件同级目录。
+- 使用 Text 输出，不启用 OCR。
+- PDF 标题层级通常不可靠，自动解析只作为草稿，最终章节以用户确认和编辑为准。
 
 ## 9. Markdown 解析策略
 
@@ -518,6 +519,6 @@ Rust 单元测试：
 
 - 不上数据库：减少复杂度，历史扫描目录即可满足 MVP。
 - 不强制 MP3：降低音频转码和合并成本。
-- 不做 OCR：保持 PDF 范围清晰。
+- 不做 OCR：保持 PDF 范围清晰，LiteParse 的 OCR 开关默认关闭。
 - 不先接 Azure/讯飞：先用 Edge TTS 验证英文合成效果和产品链路。
 - 不让前端处理文件：所有本地副作用集中在 Rust，减少状态不一致。

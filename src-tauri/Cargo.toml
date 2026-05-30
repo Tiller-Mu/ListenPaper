@@ -24,5 +24,5 @@ uuid = { version = "1", features = ["v4", "serde"] }
 sha2 = "0.10"
 office_oxide = "0.1"
 pulldown-cmark = "0.13"
-pdf-text-extract = "0.2"
+liteparse = { version = "2", default-features = false }
 msedge-tts = "0.3"

@@ -1,0 +1,4 @@
+[env]
+PDFIUM_LIB_PATH = { value = "lib/pdfium/lib", relative = true }
+PDFIUM_INCLUDE_PATH = { value = "lib/pdfium/include", relative = true }
+XDG_CACHE_HOME = { value = "lib/.cache", relative = true }

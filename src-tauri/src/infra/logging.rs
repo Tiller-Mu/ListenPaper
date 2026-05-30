@@ -76,8 +76,17 @@ fn write_log(level: &str, action: &str, message: &str) {
     let lock = LOG_LOCK.get_or_init(|| Mutex::new(()));
     let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
 
+    write_console_line(level, &line);
+
     if let Err(error) = append_log_line(now, &line) {
         eprintln!("ListenPaper 日志写入失败：{error}; {line}");
+    }
+}
+
+fn write_console_line(level: &str, line: &str) {
+    match level {
+        "WARN" | "ERROR" | "PANIC" => eprint!("{line}"),
+        _ => print!("{line}"),
     }
 }
 

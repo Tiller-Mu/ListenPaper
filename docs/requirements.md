@@ -40,15 +40,17 @@ DOCX 转 Markdown：
 
 PDF 转 Markdown：
 
-- 第一选择：`pdf_text_extract` Rust crate。
-- 选择理由：它提供 `pdf_to_markdown`、`pdf_to_text` 等接口，适合文字版 PDF 的轻量提取。
-- PDF 的标题层级通常不可靠，第一版把 PDF 提取结果尽量整理成 Markdown 文本；最终章节以用户手动确认为准。
-- 如果 `pdf_text_extract` 对具体论文效果不好，备选是 `pdf_extract` 或 `lopdf` 的文本提取能力，但它们更偏文本提取，不保证 Markdown 结构。
+- 第一选择：LiteParse + PDFium。
+- 选择理由：对当前文字版 PDF 样本，LiteParse 的文本输出不会把正文误判成 Markdown 表格，能较好保留 `C 篇 / D 篇` 标题和圈号句子。
+- PDFium 构建和运行文件固定放在 `lib/pdfium/`，避免依赖用户系统安装或被忽略的构建缓存。
+- 构建时把 `lib/pdfium/bin/pdfium.dll` 复制到当前 profile 的可执行文件同级目录，符合绿色便携版结构。
+- PDF 的标题层级通常不可靠，自动解析只生成草稿；最终章节以用户手动确认为准。
+- OCR 默认关闭，第一版只支持文字版 PDF。
 
 参考：
 
 - `office_oxide` docs.rs: https://docs.rs/office_oxide/latest/office_oxide/
-- `pdf_text_extract` docs.rs: https://docs.rs/pdf-text-extract/latest/index.html
+- LiteParse: https://github.com/run-llama/liteparse
 
 ### 2.4 Markdown 分组
 
@@ -199,7 +201,7 @@ audio/
     2026-05-30.log
 ```
 
-日志按本地日期生成，记录启动、导入、扫描、设置保存、草稿重建、语音试听、章节合成、前端错误、后端错误和 panic。日志不写入系统 AppData 或其他外部目录。
+日志按本地日期生成，记录启动、导入、扫描、设置保存、草稿重建、语音试听、章节合成、前端错误、后端错误和 panic。日志不写入系统 AppData 或其他外部目录，并同步输出到控制台。
 
 设置内容包括：
 
@@ -319,7 +321,7 @@ MVP 暂不处理：
 ## 9. 已确认技术决策
 
 - DOCX 转 Markdown：优先使用 Rust crate `office_oxide`。
-- PDF 转 Markdown：优先使用 Rust crate `pdf_text_extract`。
+- PDF 转 Markdown：优先使用 LiteParse + vendored PDFium，关闭 OCR。
 - Edge TTS：桌面端 Rust 后端直接调用，不走外部 Python 进程。
 - Azure 与讯飞：第一版只预留配置字段，不实现实际合成。
 - 音频输出：优先保存引擎直接返回的音频格式，不强制 MP3。
