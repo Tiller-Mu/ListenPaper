@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { confirm, open } from "@tauri-apps/plugin-dialog";
 import { createIcons, icons } from "lucide";
 import MarkdownIt from "markdown-it";
+import type Token from "markdown-it/lib/token.mjs";
 import "./styles.css";
 
 type SynthesisStatus = "idle" | "queued" | "synthesizing" | "success" | "failed";
@@ -85,6 +86,10 @@ type AudioPreview = {
   extension: string;
 };
 
+type MarkdownRenderEnv = {
+  extractedParagraphKeys?: Set<string>;
+};
+
 type AppState = {
   settings: AppSettings | null;
   projects: ProjectSummary[];
@@ -105,6 +110,7 @@ const HISTORY_COLLAPSED_STORAGE_KEY = "listenpaper.historyCollapsed";
 const DEFAULT_PANEL_RATIOS: PanelRatios = [0.3, 1, 1];
 const PANEL_MIN_WIDTHS = [170, 300, 320] as const;
 const HISTORY_COLLAPSED_WIDTH = 52;
+const MIN_PARTIAL_PARAGRAPH_MATCH_LENGTH = 32;
 const markdownRenderer = new MarkdownIt({
   breaks: true,
   html: false,
@@ -118,6 +124,28 @@ markdownRenderer.renderer.rules.image = (tokens, index, options, _env, self) => 
   const href = src ? ` <code>${escapeHtml(src)}</code>` : "";
 
   return `<span class="markdown-image-placeholder">[图片: ${escapeHtml(label)}]${href}</span>`;
+};
+const defaultParagraphOpen = markdownRenderer.renderer.rules.paragraph_open;
+markdownRenderer.renderer.rules.paragraph_open = (tokens, index, options, env, self) => {
+  const inline = tokens[index + 1];
+  if (inline?.type === "inline") {
+    decorateMarkdownToken(tokens[index], inline.content, env);
+  }
+
+  return defaultParagraphOpen
+    ? defaultParagraphOpen(tokens, index, options, env, self)
+    : self.renderToken(tokens, index, options);
+};
+const defaultListItemOpen = markdownRenderer.renderer.rules.list_item_open;
+markdownRenderer.renderer.rules.list_item_open = (tokens, index, options, env, self) => {
+  const inline = findFirstInlineInListItem(tokens, index);
+  if (inline) {
+    decorateMarkdownToken(tokens[index], inline.content, env);
+  }
+
+  return defaultListItemOpen
+    ? defaultListItemOpen(tokens, index, options, env, self)
+    : self.renderToken(tokens, index, options);
 };
 
 if (!appRoot) {
@@ -291,10 +319,11 @@ function renderChapters(chapters: ChapterDraft[]) {
     return `<p class="empty">暂无英文段落</p>`;
   }
 
+  const duplicateKeys = duplicateParagraphKeySet(chapters);
   return chapters
     .map(
       (chapter, index) => `
-        <article class="chapter-card" data-chapter-id="${escapeAttribute(chapter.id)}">
+        <article class="chapter-card ${chapterHasDuplicateParagraph(chapter, duplicateKeys) ? "has-duplicate" : ""}" data-chapter-id="${escapeAttribute(chapter.id)}">
           <div class="chapter-title-row">
             <button class="icon-button subtle" data-action="toggle-chapter" title="折叠" aria-label="折叠">
               <i data-lucide="${chapter.collapsed ? "chevron-right" : "chevron-down"}"></i>
@@ -491,11 +520,149 @@ function renderMarkdownContent() {
     return `<div class="markdown-empty">暂无 Markdown</div>`;
   }
 
+  const extractedKeys = extractedParagraphKeySet();
   if (state.markdownMode === "source") {
-    return `<pre class="markdown-source">${escapeHtml(markdown)}</pre>`;
+    return `<pre class="markdown-source">${renderHighlightedMarkdownSource(markdown, extractedKeys)}</pre>`;
   }
 
-  return `<div class="markdown-preview">${markdownRenderer.render(markdown)}</div>`;
+  return `<div class="markdown-preview">${markdownRenderer.render(markdown, { extractedParagraphKeys: extractedKeys })}</div>`;
+}
+
+function decorateMarkdownToken(token: Token, text: string, env: unknown) {
+  const key = paragraphMatchKey(text);
+  if (!key) return;
+
+  token.attrSet("data-paragraph-key", key);
+  const extractedKeys = (env as MarkdownRenderEnv).extractedParagraphKeys;
+  if (extractedKeys && isExtractedParagraphKey(key, extractedKeys)) {
+    token.attrJoin("class", "markdown-extracted");
+  }
+}
+
+function findFirstInlineInListItem(tokens: Token[], listItemOpenIndex: number) {
+  const listItemLevel = tokens[listItemOpenIndex].level;
+  for (let index = listItemOpenIndex + 1; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (token.type === "list_item_close" && token.level === listItemLevel) {
+      return null;
+    }
+    if (token.type === "inline" && token.content.trim()) {
+      return token;
+    }
+  }
+
+  return null;
+}
+
+function extractedParagraphKeySet() {
+  const keys = new Set<string>();
+  for (const chapter of state.activeProject?.draft.chapters ?? []) {
+    for (const key of paragraphKeysFromText(chapter.content)) {
+      keys.add(key);
+    }
+  }
+  return keys;
+}
+
+function duplicateParagraphKeySet(chapters: ChapterDraft[]) {
+  const counts = new Map<string, number>();
+  for (const chapter of chapters) {
+    for (const key of paragraphKeysFromText(chapter.content)) {
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  }
+
+  return new Set([...counts].filter(([, count]) => count > 1).map(([key]) => key));
+}
+
+function chapterHasDuplicateParagraph(chapter: ChapterDraft, duplicateKeys: Set<string>) {
+  return paragraphKeysFromText(chapter.content).some((key) => duplicateKeys.has(key));
+}
+
+function paragraphKeysFromText(text: string) {
+  return text
+    .split(/\n\s*\n/g)
+    .map(paragraphMatchKey)
+    .filter((key) => key.length > 0);
+}
+
+function paragraphMatchKey(text: string) {
+  return stripLeadingParagraphMarker(
+    decodeBasicEntities(stripHtmlTags(text))
+      .replace(/\*\*/g, "")
+      .replace(/__/g, "")
+      .replace(/[`*_~]/g, "")
+      .trim(),
+  )
+    .normalize("NFKC")
+    .split(/\s+/g)
+    .join(" ")
+    .toLocaleLowerCase();
+}
+
+function stripLeadingParagraphMarker(text: string) {
+  return text
+    .replace(/^[❶-❿①-⑳⓫-⓴㉑-㉟]\s*/u, "")
+    .replace(/^\(\d+\)\s+/, "")
+    .replace(/^\d+[.)-]\s+/, "")
+    .trimStart();
+}
+
+function renderHighlightedMarkdownSource(markdown: string, extractedKeys: Set<string>) {
+  return markdown
+    .split(/((?:\n[ \t]*){2,})/g)
+    .map((part) => {
+      if (!part.trim()) return escapeHtml(part);
+      const key = paragraphMatchKey(part);
+      const className =
+        key && isExtractedParagraphKey(key, extractedKeys)
+          ? "markdown-source-block is-extracted"
+          : "markdown-source-block";
+      const keyAttribute = key ? ` data-paragraph-key="${escapeAttribute(key)}"` : "";
+      return `<span class="${className}"${keyAttribute}>${escapeHtml(part)}</span>`;
+    })
+    .join("");
+}
+
+function isExtractedParagraphKey(key: string, extractedKeys: Set<string>) {
+  if (extractedKeys.has(key)) return true;
+  if (key.length < MIN_PARTIAL_PARAGRAPH_MATCH_LENGTH) return false;
+
+  for (const extractedKey of extractedKeys) {
+    if (extractedKey.length < MIN_PARTIAL_PARAGRAPH_MATCH_LENGTH) continue;
+    if (key.includes(extractedKey) || extractedKey.includes(key)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function refreshParagraphHighlights() {
+  const extractedKeys = extractedParagraphKeySet();
+  app.querySelectorAll<HTMLElement>("[data-paragraph-key]").forEach((element) => {
+    const key = element.dataset.paragraphKey ?? "";
+    const isExtracted = isExtractedParagraphKey(key, extractedKeys);
+    if (element.classList.contains("markdown-source-block")) {
+      element.classList.toggle("is-extracted", isExtracted);
+    } else {
+      element.classList.toggle("markdown-extracted", isExtracted);
+    }
+  });
+}
+
+function refreshDuplicateChapterHighlights() {
+  const chapters = state.activeProject?.draft.chapters ?? [];
+  const duplicateKeys = duplicateParagraphKeySet(chapters);
+  app.querySelectorAll<HTMLElement>(".chapter-card[data-chapter-id]").forEach((card) => {
+    const chapter = chapters.find((item) => item.id === card.dataset.chapterId);
+    card.classList.toggle("has-duplicate", Boolean(chapter && chapterHasDuplicateParagraph(chapter, duplicateKeys)));
+  });
+}
+
+function refreshLiveParagraphAnalysis() {
+  refreshParagraphHighlights();
+  refreshDuplicateChapterHighlights();
 }
 
 function bindWorkspaceResizeEvents() {
@@ -887,6 +1054,7 @@ function updateChapterFromField(field: HTMLInputElement | HTMLTextAreaElement) {
     chapter.title = field.value;
   } else if (field.dataset.field === "content") {
     chapter.content = field.value;
+    refreshLiveParagraphAnalysis();
   }
 
   chapter.status = chapter.audioPath ? "idle" : chapter.status;
@@ -1100,6 +1268,22 @@ async function logFrontendEvent(level: "error" | "warn" | "info", action: string
   } catch (logError) {
     console.error("前端日志写入失败", logError, { level, action, message });
   }
+}
+
+function stripHtmlTags(value: string) {
+  return value.replace(/<[^>]*>/g, "");
+}
+
+function decodeBasicEntities(value: string) {
+  return value
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, "\"")
+    .replace(/&#039;/g, "'")
+    .replace(/&#39;/g, "'")
+    .replace(/&apos;/g, "'");
 }
 
 function escapeHtml(value: string) {

@@ -365,7 +365,7 @@ fn looks_like_top_heading(text: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn strip_circled_number_marker(text: &str) -> Option<(u8, String)> {
+fn strip_circled_number_marker(text: &str) -> Option<(u32, String)> {
     let mut chars = text.chars();
     let first = chars.next()?;
     let number = circled_number_value(first)?;
@@ -377,11 +377,12 @@ fn strip_circled_number_marker(text: &str) -> Option<(u8, String)> {
     }
 }
 
-fn circled_number_value(character: char) -> Option<u8> {
+fn circled_number_value(character: char) -> Option<u32> {
     match character {
-        '❶'..='❿' => Some((character as u32 - '❶' as u32 + 1) as u8),
-        '①'..='⑳' => Some((character as u32 - '①' as u32 + 1) as u8),
-        '⓫'..='⓴' => Some((character as u32 - '⓫' as u32 + 11) as u8),
+        '❶'..='❿' => Some(character as u32 - '❶' as u32 + 1),
+        '①'..='⑳' => Some(character as u32 - '①' as u32 + 1),
+        '⓫'..='⓴' => Some(character as u32 - '⓫' as u32 + 11),
+        '㉑'..='㉟' => Some(character as u32 - '㉑' as u32 + 21),
         _ => None,
     }
 }
@@ -458,27 +459,28 @@ fn normalize_spaces(text: &str) -> String {
 
 pub fn is_english_like_paragraph(paragraph: &str) -> bool {
     let trimmed = paragraph.trim();
-    if trimmed.is_empty()
-        || !trimmed
-            .chars()
+    if trimmed.is_empty() || is_cjk_wrapped(trimmed) {
+        return false;
+    }
+
+    let meaningful_chars: Vec<char> = trimmed
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect();
+    if meaningful_chars.is_empty()
+        || !meaningful_chars
+            .iter()
             .any(|character| character.is_ascii_alphabetic())
     {
         return false;
     }
 
-    trimmed.chars().all(is_allowed_english_paragraph_char)
-}
+    let ascii_count = meaningful_chars
+        .iter()
+        .filter(|character| character.is_ascii())
+        .count();
 
-fn is_allowed_english_paragraph_char(character: char) -> bool {
-    if is_cjk_character(character) {
-        return false;
-    }
-
-    character.is_ascii_alphanumeric()
-        || character.is_ascii_punctuation()
-        || character.is_whitespace()
-        || is_common_formula_or_typographic_symbol(character)
-        || is_greek_formula_letter(character)
+    ascii_count * 4 > meaningful_chars.len() * 3
 }
 
 fn is_cjk_character(character: char) -> bool {
@@ -492,6 +494,24 @@ fn is_cjk_character(character: char) -> bool {
 
 fn contains_cjk(text: &str) -> bool {
     text.chars().any(is_cjk_character)
+}
+
+fn is_cjk_wrapped(text: &str) -> bool {
+    let first = boundary_text_char(text.chars());
+    let last = boundary_text_char(text.chars().rev());
+
+    matches!((first, last), (Some(first), Some(last)) if is_cjk_character(first) && is_cjk_character(last))
+}
+
+fn boundary_text_char<I>(mut chars: I) -> Option<char>
+where
+    I: Iterator<Item = char>,
+{
+    chars.find(|character| {
+        character.is_ascii_alphanumeric()
+            || is_cjk_character(*character)
+            || circled_number_value(*character).is_some()
+    })
 }
 
 fn collapse_blank_lines(lines: Vec<String>) -> Vec<String> {
@@ -518,41 +538,12 @@ fn collapse_blank_lines(lines: Vec<String>) -> Vec<String> {
     collapsed
 }
 
-fn is_common_formula_or_typographic_symbol(character: char) -> bool {
-    matches!(
-        character,
-        '“' | '”'
-            | '‘'
-            | '’'
-            | '–'
-            | '—'
-            | '−'
-            | '×'
-            | '÷'
-            | '≤'
-            | '≥'
-            | '≈'
-            | '≠'
-            | '±'
-            | '√'
-            | '∞'
-            | '∑'
-            | '∏'
-            | '∫'
-            | '→'
-            | '←'
-            | '↑'
-            | '↓'
-            | '°'
-    )
-}
-
-fn is_greek_formula_letter(character: char) -> bool {
-    matches!(character, '\u{0370}'..='\u{03FF}')
-}
-
 pub fn strip_leading_number_marker(paragraph: &str) -> String {
     let trimmed = paragraph.trim();
+
+    if let Some((_, rest)) = strip_circled_number_marker(trimmed) {
+        return rest.trim_start().to_string();
+    }
 
     if let Some(rest) = strip_parenthesized_number(trimmed) {
         return rest.trim_start().to_string();
@@ -654,8 +645,48 @@ This paragraph contains E = mc^2.
     }
 
     #[test]
-    fn filters_chinese_paragraph() {
-        assert!(!is_english_like_paragraph("This paragraph 包含中文."));
+    fn accepts_circled_leading_number_without_requiring_it_in_output() {
+        let markdown = "❶ Researchers asked participants to remember pictures.";
+
+        let chapters = extract_english_chapters(markdown, false, "now");
+
+        assert_eq!(
+            chapters[0].content,
+            "Researchers asked participants to remember pictures."
+        );
+    }
+
+    #[test]
+    fn keeps_circled_leading_number_when_enabled() {
+        let markdown = "⓫ Instead of thinking about the task, use data.";
+
+        let chapters = extract_english_chapters(markdown, true, "now");
+
+        assert_eq!(
+            chapters[0].content,
+            "⓫ Instead of thinking about the task, use data."
+        );
+    }
+
+    #[test]
+    fn accepts_english_paragraph_with_chinese_source_prefix() {
+        assert!(is_english_like_paragraph(
+            "原文：Accepting yourself means getting clear about how you typically think, feel, and behave, while also understanding why those patterns may have developed."
+        ));
+    }
+
+    #[test]
+    fn filters_short_english_inside_chinese_paragraph() {
+        assert!(!is_english_like_paragraph(
+            "这是一段中文说明，only a short English phrase。"
+        ));
+    }
+
+    #[test]
+    fn filters_english_wrapped_by_chinese_boundaries() {
+        assert!(!is_english_like_paragraph(
+            "中文 Accepting yourself means getting clear about how you typically think, feel, and behave, while also understanding why those patterns may have developed 中文"
+        ));
     }
 
     #[test]

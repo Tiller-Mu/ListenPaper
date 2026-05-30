@@ -65,10 +65,12 @@ PDF 转 Markdown：
 
 段落保留规则：
 
-- 包含中文字符的段落直接排除。
-- 允许英文大小写、数字、空格、常见英文标点。
-- 允许常见公式符号，例如 `+ - = < > / \ ^ _ % $ # @ & * () [] {}`。
 - 空段落排除。
+- 非空白字符中必须至少包含一个英文字母。
+- 非空白字符中 ASCII 字符占比需要超过 75%。
+- 段首和段尾的有效文本字符不能同时是中文，避免把被中文说明夹住的英文短语误判为英文段落。
+- 允许段首存在短中文标签或说明，例如 `原文：Accepting yourself means...`，只要整段主体满足 ASCII 占比规则且段尾不是中文。
+- 不再维护复杂字符白名单；PDF/DOCX 中的公式、英文标点、圈号编号和少量排版符号，主要通过 ASCII 占比规则自然兼容。
 
 系统设置中提供：
 
@@ -90,6 +92,18 @@ PDF 转 Markdown：
 
 ```text
 This is an English paragraph.
+```
+
+中文包住英文时不作为英文段落：
+
+```text
+中文说明 Accepting yourself means getting clear about your patterns 中文结尾
+```
+
+短中文标签加英文主体时可以作为英文段落：
+
+```text
+原文：Accepting yourself means getting clear about how you typically think, feel, and behave.
 ```
 
 ## 3. 项目目录规范

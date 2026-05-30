@@ -325,6 +325,18 @@ h2 {
   white-space: pre-wrap;
 }
 
+.markdown-source-block.is-extracted,
+.markdown-preview .markdown-extracted {
+  border-radius: 4px;
+  background: #fff5bf;
+  box-shadow: 0 0 0 2px #ffe08a;
+}
+
+.markdown-source-block.is-extracted {
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
 .markdown-preview {
   background: #ffffff;
   color: #253041;
@@ -450,6 +462,16 @@ h2 {
   border: 1px solid #dfe4ec;
   border-radius: 8px;
   background: #ffffff;
+}
+
+.chapter-card.has-duplicate {
+  border-color: #e5484d;
+  background: #fff7f7;
+}
+
+.chapter-card.has-duplicate textarea {
+  border-color: #e5484d;
+  background: #fffafa;
 }
 
 .chapter-title-row {

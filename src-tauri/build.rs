@@ -14,11 +14,7 @@ fn copy_pdfium_to_target_dir() {
     }
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
-    let Some(profile_dir) = out_dir
-        .ancestors()
-        .nth(3)
-        .map(|path| path.to_path_buf())
-    else {
+    let Some(profile_dir) = out_dir.ancestors().nth(3).map(|path| path.to_path_buf()) else {
         return;
     };
 
