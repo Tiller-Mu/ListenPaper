@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Default desktop permissions for ListenPaper",
   "windows": ["main"],
-  "permissions": ["core:default", "dialog:allow-open", "opener:default"]
+  "permissions": ["core:default", "dialog:allow-open", "dialog:allow-message", "opener:default"]
 }

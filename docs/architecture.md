@@ -97,6 +97,7 @@ Tauri command 统一放在 `commands.rs`，只做薄封装：
   - 导入原始文件。
   - 创建项目目录。
   - 读取项目 Markdown 和草稿。
+  - 删除当前工作区下的有效项目目录。
 
 - `DraftService`
   - 从 Markdown 生成章节草稿。
@@ -175,6 +176,7 @@ save_app_settings(settings) -> AppSettings
 scan_projects() -> Vec<ProjectSummary>
 import_document(source_path) -> ProjectDraft
 open_project(project_dir) -> ProjectDraft
+delete_project(project_dir) -> ()
 
 regenerate_draft(project_dir, keep_leading_number) -> ProjectDraft
 save_draft(project_dir, draft) -> ProjectDraft
@@ -281,6 +283,15 @@ app-data/
 - `audio/` 缺失时自动创建。
 - 历史列表优先按项目目录或项目名中的 `yymmdd_` 日期前缀倒排；旧项目没有日期前缀时按更新时间排序。
 - 无效目录忽略，不报错打断启动。
+
+删除规则：
+
+- 前端历史卡片整体点击打开项目，卡片右侧叉号触发删除确认。
+- 删除前使用原生确认对话框，确认按钮显示为“删除”。
+- 后端删除前先读取当前工作区设置，并对工作区目录和目标项目目录做 canonicalize。
+- 目标目录必须是当前工作区的一级子目录，且同时存在 `document.md` 和 `chapters.json`。
+- 不允许删除工作区根目录、嵌套目录或工作区外路径。
+- 删除动作写入 `project.delete.start` 和 `project.delete.success` 日志；失败由 command 错误收口写入错误日志。
 
 导入规则：
 

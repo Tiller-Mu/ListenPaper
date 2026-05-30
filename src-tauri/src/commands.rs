@@ -64,6 +64,14 @@ pub fn open_project(project_dir: String) -> Result<ProjectDraft, String> {
 }
 
 #[tauri::command]
+pub fn delete_project(app: tauri::AppHandle, project_dir: String) -> Result<(), String> {
+    into_command_result(
+        "command.delete_project",
+        services::delete_project(&app, project_dir),
+    )
+}
+
+#[tauri::command]
 pub fn regenerate_draft(
     project_dir: String,
     keep_leading_number: bool,

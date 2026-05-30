@@ -17,6 +17,7 @@ pub fn run() {
             commands::scan_projects,
             commands::import_document,
             commands::open_project,
+            commands::delete_project,
             commands::regenerate_draft,
             commands::save_draft,
             commands::list_edge_voices,

@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
+import { confirm, open } from "@tauri-apps/plugin-dialog";
 import { createIcons, icons } from "lucide";
 import MarkdownIt from "markdown-it";
 import "./styles.css";
@@ -271,10 +271,15 @@ function ensureSupportedVoiceSelected() {
 function renderHistoryItem(project: ProjectSummary) {
   const active = state.activeProject?.summary.projectDir === project.projectDir;
   return `
-    <button class="history-item ${active ? "is-active" : ""}" data-project-dir="${escapeAttribute(project.projectDir)}">
-      <strong>${escapeHtml(project.projectName)}</strong>
-      <span>${escapeHtml(project.sourceFileName)}</span>
-    </button>
+    <article class="history-item ${active ? "is-active" : ""}" data-project-dir="${escapeAttribute(project.projectDir)}" role="button" tabindex="0">
+      <div class="history-copy">
+        <strong>${escapeHtml(project.projectName)}</strong>
+        <span>${escapeHtml(project.sourceFileName)}</span>
+      </div>
+      <button class="history-delete" data-delete-project-dir="${escapeAttribute(project.projectDir)}" title="删除项目" aria-label="删除项目 ${escapeAttribute(project.projectName)}">
+        <i data-lucide="x"></i>
+      </button>
+    </article>
   `;
 }
 
@@ -427,10 +432,30 @@ function bindDomEvents() {
     });
   });
 
-  app.querySelectorAll<HTMLButtonElement>("[data-project-dir]").forEach((button) => {
-    button.addEventListener("click", () => {
-      void openProject(button.dataset.projectDir ?? "").catch((error) => {
+  app.querySelectorAll<HTMLElement>("[data-project-dir]").forEach((item) => {
+    item.addEventListener("click", () => {
+      void openProject(item.dataset.projectDir ?? "").catch((error) => {
         recordFrontendError("openProject", error);
+        render();
+      });
+    });
+    item.addEventListener("keydown", (event) => {
+      if (event.target !== item) return;
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      void openProject(item.dataset.projectDir ?? "").catch((error) => {
+        recordFrontendError("openProject", error);
+        render();
+      });
+    });
+  });
+
+  app.querySelectorAll<HTMLButtonElement>("[data-delete-project-dir]").forEach((button) => {
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      void deleteHistoryProject(button.dataset.deleteProjectDir ?? "").catch((error) => {
+        recordFrontendError("deleteProject", error);
         render();
       });
     });
@@ -600,6 +625,38 @@ async function openProject(projectDir: string) {
   await runTask(async () => {
     state.activeProject = await invoke<ProjectDraft>("open_project", { projectDir });
   }, "项目已打开");
+  render();
+}
+
+async function deleteHistoryProject(projectDir: string) {
+  if (!projectDir) return;
+
+  const project = state.projects.find((item) => item.projectDir === projectDir);
+  const projectName = project?.projectName ?? projectDir;
+  const confirmed = await confirm(
+    `确定删除项目“${projectName}”？\n\n将删除该项目目录及其中的 Markdown、章节草稿、原文件副本和音频文件，无法撤销。`,
+    {
+      title: "删除项目",
+      kind: "warning",
+      okLabel: "删除",
+      cancelLabel: "取消",
+    },
+  );
+  if (!confirmed) return;
+
+  await runTask(async () => {
+    await syncSettingsBeforeProjectScan();
+    const deletingActiveProject = state.activeProject?.summary.projectDir === projectDir;
+    if (deletingActiveProject) {
+      window.clearTimeout(saveTimer);
+      saveTimer = undefined;
+    }
+    await invoke("delete_project", { projectDir });
+    if (deletingActiveProject) {
+      state.activeProject = null;
+    }
+    state.projects = await invoke<ProjectSummary[]>("scan_projects");
+  }, "项目已删除");
   render();
 }
 

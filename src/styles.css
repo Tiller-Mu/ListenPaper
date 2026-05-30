@@ -175,14 +175,22 @@ h2 {
 .history-item {
   width: 100%;
   display: grid;
-  gap: 4px;
-  padding: 12px;
+  grid-template-columns: minmax(0, 1fr) 28px;
+  align-items: start;
+  gap: 8px;
+  padding: 8px 8px 8px 12px;
   border: 1px solid #e3e7ee;
   border-radius: 8px;
   background: #ffffff;
   color: #202124;
-  text-align: left;
   cursor: pointer;
+}
+
+.history-copy {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+  padding: 4px 0;
 }
 
 .history-item.is-active {
@@ -190,9 +198,46 @@ h2 {
   background: #f2f7ff;
 }
 
-.history-item span {
+.history-item:focus-visible {
+  outline: 2px solid #1f6feb;
+  outline-offset: 2px;
+}
+
+.history-copy strong,
+.history-copy span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.history-copy span {
   color: #687384;
   font-size: 12px;
+}
+
+.history-delete {
+  width: 28px;
+  min-height: 28px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #687384;
+  cursor: pointer;
+}
+
+.history-delete:hover {
+  background: #fff1f0;
+  color: #b42318;
+}
+
+.history-delete svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 2;
 }
 
 .column-resizer {
