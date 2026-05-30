@@ -205,6 +205,9 @@ const state: AppState = {
 };
 
 let saveTimer: number | undefined;
+let markdownSaveTimer: number | undefined;
+let draftDirty = false;
+let markdownDirty = false;
 let previewUrl: string | undefined;
 let previewAudio: HTMLAudioElement | undefined;
 let panelRatios = loadPanelRatios();
@@ -278,6 +281,10 @@ function render() {
                 <button class="segment-button ${state.markdownMode === "preview" ? "is-active" : ""}" data-action="set-markdown-mode" data-mode="preview" role="tab" aria-selected="${state.markdownMode === "preview"}">预览</button>
                 <button class="segment-button ${state.markdownMode === "source" ? "is-active" : ""}" data-action="set-markdown-mode" data-mode="source" role="tab" aria-selected="${state.markdownMode === "source"}">源码</button>
               </div>
+              <button class="text-button" data-action="new-blank-document" ${state.synthesizingAll ? "disabled" : ""}>
+                <i data-lucide="file-plus-2"></i>
+                <span>新建空白</span>
+              </button>
               <button class="text-button" data-action="analyze-markdown" ${disableWithoutProjectOrBusy()}>
                 <i data-lucide="wand-sparkles"></i>
                 <span>自动分析</span>
@@ -337,15 +344,20 @@ function ensureSupportedVoiceSelected() {
 
 function renderHistoryItem(project: ProjectSummary) {
   const active = state.activeProject?.summary.projectDir === project.projectDir;
+  const reextractButton = hasProjectSource(project)
+    ? `
+      <button class="history-action history-reextract" data-reextract-project-dir="${escapeAttribute(project.projectDir)}" title="重新提取正文" aria-label="重新提取正文 ${escapeAttribute(project.projectName)}" ${state.synthesizingAll ? "disabled" : ""}>
+        <i data-lucide="refresh-cw"></i>
+      </button>
+    `
+    : "";
   return `
     <article class="history-item ${active ? "is-active" : ""}" data-project-dir="${escapeAttribute(project.projectDir)}" role="button" tabindex="0">
       <div class="history-copy">
         <strong>${escapeHtml(project.projectName)}</strong>
         <span>${escapeHtml(project.sourceFileName)}</span>
       </div>
-      <button class="history-action history-reextract" data-reextract-project-dir="${escapeAttribute(project.projectDir)}" title="重新提取正文" aria-label="重新提取正文 ${escapeAttribute(project.projectName)}" ${state.synthesizingAll ? "disabled" : ""}>
-        <i data-lucide="refresh-cw"></i>
-      </button>
+      ${reextractButton}
       <button class="history-delete" data-delete-project-dir="${escapeAttribute(project.projectDir)}" title="删除项目" aria-label="删除项目 ${escapeAttribute(project.projectName)}">
         <i data-lucide="x"></i>
       </button>
@@ -552,6 +564,11 @@ function bindDomEvents() {
     });
   });
 
+  app.querySelectorAll<HTMLTextAreaElement>("[data-markdown-source]").forEach((field) => {
+    field.addEventListener("input", () => updateMarkdownSourceFromField(field));
+    field.addEventListener("scroll", () => syncMarkdownSourceScroll(field));
+  });
+
   app.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>("[data-settings]").forEach((field) => {
     field.addEventListener("input", () => updateSettingsFromField(field));
     field.addEventListener("change", () => updateSettingsFromField(field));
@@ -570,15 +587,21 @@ function adjustTextareaHeight(textarea: HTMLTextAreaElement) {
 
 function renderMarkdownContent() {
   const markdown = state.activeProject?.markdown ?? "";
+  if (state.markdownMode === "source" && state.activeProject) {
+    const extractedKeys = extractedParagraphKeySet();
+    return `
+      <div class="markdown-source-shell">
+        <pre class="markdown-source markdown-source-highlight" aria-hidden="true">${renderHighlightedMarkdownSource(markdown, extractedKeys)}</pre>
+        <textarea class="markdown-source markdown-source-editor" data-markdown-source spellcheck="false" placeholder="在这里粘贴或编辑 Markdown 文本">${escapeHtml(markdown)}</textarea>
+      </div>
+    `;
+  }
+
   if (!markdown.trim()) {
     return `<div class="markdown-empty">暂无 Markdown</div>`;
   }
 
   const extractedKeys = extractedParagraphKeySet();
-  if (state.markdownMode === "source") {
-    return `<pre class="markdown-source">${renderHighlightedMarkdownSource(markdown, extractedKeys)}</pre>`;
-  }
-
   return `<div class="markdown-preview">${markdownRenderer.render(markdown, { extractedParagraphKeys: extractedKeys })}</div>`;
 }
 
@@ -707,20 +730,100 @@ function stripLeadingCjkLabel(text: string) {
   return trimmed;
 }
 
+function splitLogicalLines(text: string) {
+  return text.split(/\r\n|\r|\n/g);
+}
+
 function renderHighlightedMarkdownSource(markdown: string, extractedKeys: Set<string>) {
+  const highlightedLineIndexes = highlightedSourceLineIndexes(markdown, extractedKeys);
+
   return splitSourceLines(markdown)
-    .map((part) => {
+    .map((part, index) => {
       if (isLineBreak(part) || !part.trim()) return escapeHtml(part);
       const key = paragraphMatchKey(part);
-      const className = key && extractedKeys.has(key) ? "markdown-source-block is-extracted" : "markdown-source-block";
+      const extracted = highlightedLineIndexes.has(index) || Boolean(key && extractedKeys.has(key));
+      const className = extracted ? "markdown-source-block is-extracted" : "markdown-source-block";
       const keyAttribute = key ? ` data-paragraph-key="${escapeAttribute(key)}"` : "";
       return `<span class="${className}"${keyAttribute}>${escapeHtml(part)}</span>`;
     })
     .join("");
 }
 
-function splitLogicalLines(text: string) {
-  return text.split(/\r\n|\r|\n/g);
+function highlightedSourceLineIndexes(markdown: string, extractedKeys: Set<string>) {
+  const parts = splitSourceLines(markdown);
+  const highlighted = new Set<number>();
+  let group: { indexes: number[]; texts: string[] } | null = null;
+
+  const flush = () => {
+    if (!group) return;
+    const key = paragraphMatchKey(group.texts.join(" "));
+    if (key && extractedKeys.has(key)) {
+      group.indexes.forEach((index) => highlighted.add(index));
+    }
+    group = null;
+  };
+
+  parts.forEach((part, index) => {
+    if (isLineBreak(part)) return;
+    if (!part.trim()) {
+      flush();
+      return;
+    }
+
+    const candidate = sourceLineCandidate(part);
+    if (!candidate) {
+      flush();
+      return;
+    }
+
+    if (candidate.startsNew) {
+      flush();
+    }
+
+    group ??= { indexes: [], texts: [] };
+    group.indexes.push(index);
+    group.texts.push(candidate.text);
+  });
+
+  flush();
+  return highlighted;
+}
+
+function sourceLineCandidate(line: string) {
+  const cleaned = decodeBasicEntities(stripHtmlTags(line))
+    .replace(/\*\*/g, "")
+    .replace(/__/g, "")
+    .replace(/[`*_~]/g, "")
+    .trim();
+  const withoutMarker = stripLeadingParagraphMarker(cleaned);
+  const text = stripLeadingCjkLabel(withoutMarker).trim();
+  if (!text) return null;
+
+  return {
+    startsNew:
+      hasLeadingSourceListMarker(cleaned) ||
+      startsWithSourceParagraphMarker(cleaned) ||
+      hasLeadingCjkLabel(withoutMarker),
+    text,
+  };
+}
+
+function hasLeadingSourceListMarker(text: string) {
+  return /^\s*(?:[•·]|-\s|o\s)/u.test(text);
+}
+
+function startsWithSourceParagraphMarker(text: string) {
+  return /^\s*(?:[❶-❿①-⑳⓫-⓴㉑-㉟]|\(\d+\)\s*|\d+[.)\-、．）－]\s*)/u.test(text);
+}
+
+function hasLeadingCjkLabel(text: string) {
+  const trimmed = text.replace(/^[•·-]\s*/, "").trimStart();
+  const separatorIndex = trimmed.search(/[:：]/u);
+  if (separatorIndex < 0) return false;
+
+  const label = trimmed.slice(0, separatorIndex).trim();
+  const rest = trimmed.slice(separatorIndex + 1).trimStart();
+  return label.length > 0 && label.length <= 8 && /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/u.test(label) && Boolean(rest);
 }
 
 function splitSourceLines(text: string) {
@@ -754,8 +857,16 @@ function refreshDuplicateChapterHighlights() {
 }
 
 function refreshLiveParagraphAnalysis() {
+  refreshMarkdownSourceHighlight();
   refreshParagraphHighlights();
   refreshDuplicateChapterHighlights();
+}
+
+function refreshMarkdownSourceHighlight() {
+  const field = app.querySelector<HTMLTextAreaElement>("[data-markdown-source]");
+  if (field) {
+    updateMarkdownSourceHighlight(field);
+  }
 }
 
 function bindWorkspaceResizeEvents() {
@@ -830,6 +941,8 @@ async function handleAction(action: string, element: HTMLElement) {
       return saveSettings();
     case "preview-voice":
       return previewVoice();
+    case "new-blank-document":
+      return createBlankDocument();
     case "analyze-markdown":
       return analyzeMarkdown();
     case "set-markdown-mode":
@@ -871,6 +984,7 @@ async function importFile() {
   if (typeof selected !== "string") return;
 
   await runTask(async () => {
+    await flushActiveProjectSaves();
     await syncSettingsBeforeProjectScan();
     state.activeProject = await invoke<ProjectDraft>("import_document", {
       sourcePath: selected,
@@ -897,8 +1011,30 @@ async function syncSettingsBeforeProjectScan() {
 
 async function openProject(projectDir: string) {
   await runTask(async () => {
+    await flushActiveProjectSaves();
     state.activeProject = await invoke<ProjectDraft>("open_project", { projectDir });
   }, "项目已打开");
+  render();
+}
+
+async function createBlankDocument() {
+  if (!state.settings) return;
+
+  const title = window.prompt("请输入空白文档标题");
+  const normalizedTitle = title?.trim();
+  if (!normalizedTitle) return;
+
+  await runTask(async () => {
+    await flushActiveProjectSaves();
+    await syncSettingsBeforeProjectScan();
+    state.activeProject = await invoke<ProjectDraft>("create_blank_project", {
+      title: normalizedTitle,
+    });
+    state.projects = await invoke<ProjectSummary[]>("scan_projects");
+    state.markdownMode = "source";
+    draftDirty = false;
+    markdownDirty = false;
+  }, "空白文档已创建");
   render();
 }
 
@@ -924,6 +1060,10 @@ async function deleteHistoryProject(projectDir: string) {
     if (deletingActiveProject) {
       window.clearTimeout(saveTimer);
       saveTimer = undefined;
+      window.clearTimeout(markdownSaveTimer);
+      markdownSaveTimer = undefined;
+      draftDirty = false;
+      markdownDirty = false;
     }
     await invoke("delete_project", { projectDir });
     if (deletingActiveProject) {
@@ -957,6 +1097,10 @@ async function reextractHistoryProject(projectDir: string) {
     if (reextractingActiveProject) {
       window.clearTimeout(saveTimer);
       saveTimer = undefined;
+      window.clearTimeout(markdownSaveTimer);
+      markdownSaveTimer = undefined;
+      draftDirty = false;
+      markdownDirty = false;
     }
     const updatedProject = await invoke<ProjectDraft>("reextract_project", {
       projectDir,
@@ -1019,6 +1163,10 @@ async function analyzeMarkdown() {
   if (!confirmed) return;
 
   await runTask(async () => {
+    await saveMarkdownNow();
+    window.clearTimeout(saveTimer);
+    saveTimer = undefined;
+    draftDirty = false;
     state.activeProject = await invoke<ProjectDraft>("regenerate_draft", {
       projectDir,
       keepLeadingNumber,
@@ -1155,6 +1303,34 @@ function updateChapterFromField(field: HTMLInputElement | HTMLTextAreaElement) {
   scheduleDraftSave();
 }
 
+function updateMarkdownSourceFromField(field: HTMLTextAreaElement) {
+  const project = state.activeProject;
+  if (!project) return;
+  project.markdown = field.value;
+  updateMarkdownSourceHighlight(field);
+  scheduleMarkdownSave();
+}
+
+function updateMarkdownSourceHighlight(field: HTMLTextAreaElement) {
+  const highlight = markdownSourceHighlightFor(field);
+  if (!highlight) return;
+  highlight.innerHTML = renderHighlightedMarkdownSource(field.value, extractedParagraphKeySet());
+  syncMarkdownSourceScroll(field);
+}
+
+function syncMarkdownSourceScroll(field: HTMLTextAreaElement) {
+  const highlight = markdownSourceHighlightFor(field);
+  if (!highlight) return;
+  highlight.scrollTop = field.scrollTop;
+  highlight.scrollLeft = field.scrollLeft;
+}
+
+function markdownSourceHighlightFor(field: HTMLTextAreaElement) {
+  return field
+    .closest<HTMLElement>(".markdown-source-shell")
+    ?.querySelector<HTMLElement>(".markdown-source-highlight");
+}
+
 function updateSettingsFromField(field: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement) {
   const settings = state.settings;
   if (!settings) return;
@@ -1178,6 +1354,7 @@ function updateSettingsFromField(field: HTMLInputElement | HTMLTextAreaElement |
 }
 
 function scheduleDraftSave() {
+  draftDirty = true;
   window.clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => {
     void saveDraftNow().catch((error) => {
@@ -1187,13 +1364,51 @@ function scheduleDraftSave() {
   }, 700);
 }
 
+function scheduleMarkdownSave() {
+  markdownDirty = true;
+  window.clearTimeout(markdownSaveTimer);
+  markdownSaveTimer = window.setTimeout(() => {
+    void saveMarkdownNow().catch((error) => {
+      recordFrontendError("markdown.autosave", error);
+      render();
+    });
+  }, 700);
+}
+
+async function flushActiveProjectSaves() {
+  await saveMarkdownNow();
+  await saveDraftNow();
+}
+
 async function saveDraftNow() {
   const project = state.activeProject;
   if (!project) return;
-  state.activeProject = await invoke<ProjectDraft>("save_draft", {
+  window.clearTimeout(saveTimer);
+  saveTimer = undefined;
+  if (!draftDirty) return;
+
+  const currentMarkdown = project.markdown;
+  const updatedProject = await invoke<ProjectDraft>("save_draft", {
     projectDir: project.summary.projectDir,
     draft: project.draft,
   });
+  updatedProject.markdown = currentMarkdown;
+  state.activeProject = updatedProject;
+  draftDirty = false;
+}
+
+async function saveMarkdownNow() {
+  const project = state.activeProject;
+  if (!project) return;
+  window.clearTimeout(markdownSaveTimer);
+  markdownSaveTimer = undefined;
+  if (!markdownDirty) return;
+
+  await invoke("save_markdown", {
+    projectDir: project.summary.projectDir,
+    markdown: project.markdown,
+  });
+  markdownDirty = false;
 }
 
 async function runTask(task: () => Promise<void>, successMessage: string) {
@@ -1247,6 +1462,10 @@ function playPreview(preview: AudioPreview) {
 
 function activeTitle() {
   return state.activeProject?.summary.projectName ?? "工作台";
+}
+
+function hasProjectSource(project: ProjectSummary) {
+  return project.sourcePath.trim().length > 0;
 }
 
 function disableWithoutProject() {

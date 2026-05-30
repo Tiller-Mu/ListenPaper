@@ -175,7 +175,7 @@ h2 {
 .history-item {
   width: 100%;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 28px 28px;
+  grid-template-columns: minmax(0, 1fr) repeat(2, 28px);
   align-items: start;
   gap: 8px;
   padding: 8px 8px 8px 12px;
@@ -238,6 +238,10 @@ h2 {
 .history-delete:hover {
   background: #fff1f0;
   color: #b42318;
+}
+
+.history-delete {
+  grid-column: 3;
 }
 
 .history-action svg,
@@ -325,14 +329,45 @@ h2 {
   white-space: pre-wrap;
 }
 
-.markdown-source-block.is-extracted,
+.markdown-source-shell {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  background: #f8fafc;
+}
+
+.markdown-source-shell .markdown-source {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+}
+
+.markdown-source-highlight {
+  pointer-events: none;
+  color: transparent;
+  overflow: hidden;
+}
+
+.markdown-source-editor {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  resize: none;
+  background: transparent;
+  caret-color: #253041;
+}
+
+.markdown-source-highlight .markdown-source-block.is-extracted,
 .markdown-preview .markdown-extracted {
   border-radius: 4px;
   background: #fff5bf;
   box-shadow: 0 0 0 2px #ffe08a;
 }
 
-.markdown-source-block.is-extracted {
+.markdown-source-highlight .markdown-source-block.is-extracted {
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
 }

@@ -192,6 +192,10 @@ pub fn dated_project_name_from_source(source_path: &Path) -> AppResult<String> {
     dated_project_name_from_source_for_date(source_path, Local::now().date_naive())
 }
 
+pub fn dated_project_name_from_title(title: &str) -> AppResult<String> {
+    dated_project_name_from_title_for_date(title, Local::now().date_naive())
+}
+
 pub fn safe_audio_file_name(index: usize, title: &str, extension: &str) -> String {
     let ext = extension.trim_start_matches('.');
     format!("{:03}_{}.{}", index + 1, sanitize_path_segment(title), ext)
@@ -214,12 +218,17 @@ pub fn sanitize_path_segment(value: &str) -> String {
         })
         .collect();
 
-    let collapsed = sanitized
+    let whitespace_collapsed = sanitized
         .split_whitespace()
         .collect::<Vec<_>>()
         .join("_")
         .trim_matches(['.', '_', ' '])
         .to_string();
+    let collapsed = whitespace_collapsed
+        .split('_')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("_");
 
     if collapsed.is_empty() {
         "chapter".to_string()
@@ -248,6 +257,19 @@ fn dated_project_name_from_source_for_date(
 ) -> AppResult<String> {
     let project_name = project_name_from_source(source_path)?;
     Ok(format!("{}_{project_name}", date.format("%y%m%d")))
+}
+
+fn dated_project_name_from_title_for_date(title: &str, date: NaiveDate) -> AppResult<String> {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput("标题不能为空".to_string()));
+    }
+
+    Ok(format!(
+        "{}_{}",
+        date.format("%y%m%d"),
+        sanitize_path_segment(trimmed)
+    ))
 }
 
 fn sort_project_summaries(projects: &mut [ProjectSummary]) {
@@ -336,6 +358,15 @@ mod tests {
                 .expect("project name");
 
         assert_eq!(name, "260530_A_B_File");
+    }
+
+    #[test]
+    fn prefixes_manual_project_name_with_import_date() {
+        let date = NaiveDate::from_ymd_opt(2026, 5, 30).expect("date");
+        let name = dated_project_name_from_title_for_date("  My: Notes  ", date)
+            .expect("manual project name");
+
+        assert_eq!(name, "260530_My_Notes");
     }
 
     #[test]

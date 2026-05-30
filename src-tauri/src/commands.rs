@@ -56,6 +56,14 @@ pub async fn import_document(
 }
 
 #[tauri::command]
+pub fn create_blank_project(app: tauri::AppHandle, title: String) -> Result<ProjectDraft, String> {
+    into_command_result(
+        "command.create_blank_project",
+        services::create_blank_project(&app, title),
+    )
+}
+
+#[tauri::command]
 pub fn open_project(project_dir: String) -> Result<ProjectDraft, String> {
     into_command_result(
         "command.open_project",
@@ -99,6 +107,18 @@ pub fn save_draft(project_dir: String, draft: ChaptersDraft) -> Result<ProjectDr
     into_command_result(
         "command.save_draft",
         services::save_draft(project_dir, draft),
+    )
+}
+
+#[tauri::command]
+pub fn save_markdown(
+    app: tauri::AppHandle,
+    project_dir: String,
+    markdown: String,
+) -> Result<(), String> {
+    into_command_result(
+        "command.save_markdown",
+        services::save_markdown(&app, project_dir, markdown),
     )
 }
 

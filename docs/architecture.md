@@ -95,6 +95,7 @@ Tauri command 统一放在 `commands.rs`，只做薄封装：
 - `ProjectService`
   - 扫描历史项目。
   - 导入原始文件。
+  - 创建无原始文件的空白 Markdown 项目。
   - 创建项目目录。
   - 读取项目 Markdown 和草稿。
   - 删除当前工作区下的有效项目目录。
@@ -165,7 +166,9 @@ src/
 - `draft`：当前章节草稿。
 - `synthesis`：合成进度和错误。
 
-Markdown 预览和源码高亮使用与章节提取一致的候选行规范化 key。前端按 CR、LF 或 CRLF 将 Markdown 展示内容拆成行级候选，只在 key 完全相等时高亮已进入右侧章节的内容，不做包含匹配；右侧章节内容编辑时实时重新计算高亮和重复段落提示。
+Markdown 预览和源码高亮使用与章节提取一致的候选行规范化 key。前端按 CR、LF 或 CRLF 将 Markdown 展示内容拆成行级候选，只在 key 完全相等时高亮已进入右侧章节的内容，不做包含匹配；右侧章节内容编辑时实时重新计算高亮和重复段落提示。源码模式通过高亮层叠在可编辑文本框下方实现提示，不改变用户正在编辑的源码文本。
+
+Markdown 源码模式使用可编辑文本框。编辑内容先更新前端 `markdown` 状态，再通过防抖写回项目 `document.md`；触发自动分析、打开其他项目或导入/新建项目前，会先刷新当前项目的待保存 Markdown。
 
 ## 5. Tauri Command API
 
@@ -177,12 +180,14 @@ save_app_settings(settings) -> AppSettings
 
 scan_projects() -> Vec<ProjectSummary>
 import_document(source_path) -> ProjectDraft
+create_blank_project(title) -> ProjectDraft
 open_project(project_dir) -> ProjectDraft
 delete_project(project_dir) -> ()
 reextract_project(project_dir, keep_leading_number) -> ProjectDraft
 
 regenerate_draft(project_dir, keep_leading_number) -> ProjectDraft
 save_draft(project_dir, draft) -> ProjectDraft
+save_markdown(project_dir, markdown) -> ()
 
 list_edge_voices() -> Vec<VoiceOption>
 preview_voice(text, voice_id, settings) -> AudioPreview
@@ -299,6 +304,7 @@ app-data/
 重新提取规则：
 
 - 前端历史卡片右侧重新提取按钮需要二次确认。
+- `sourcePath` 为空的手工 Markdown 项目没有原始文件，不显示重新提取按钮。
 - 后端重新提取前先校验目标是当前工作区一级有效项目目录。
 - 优先使用 `chapters.json` 中保存的原始文件路径；如果原始路径不存在，则使用项目 `original/` 下的同名副本。
 - 重新转换生成新的 `document.md`，再基于新的 Markdown 重建 `chapters.json`。
@@ -312,6 +318,15 @@ app-data/
 - 原始文件复制到 `original/`。
 - 转换生成 `document.md`。
 - 解析生成初始 `chapters.json`。
+
+空白 Markdown 项目规则：
+
+- 从 Markdown 面板创建，用户必须输入标题。
+- 项目目录名来自 `yymmdd_` 加标题，做 Windows 文件名清洗。
+- `document.md` 初始为空，创建后前端切换到源码模式供用户粘贴或编辑文本。
+- `chapters.json` 中 `sourcePath` 为空，`sourceFileName` 保存标题，用于历史和界面展示。
+- 后续点击自动分析时，先保存当前 `document.md`，再按普通 Markdown 项目重建章节草稿。
+- 手工 Markdown 只在提取链路中去掉行首缩进并合并连续英文换行，避免粘贴文本因 4 空格缩进被 CommonMark 解析成代码块；源码文件保持用户输入原样。
 
 ## 8. 文档转换流程
 
@@ -499,6 +514,7 @@ MVP 可以限制一次只运行一个合成任务。
 - 新建、删除、重命名章节。
 - 折叠、展开、调整顺序。
 - 重新提取正文和 Markdown 自动分析确认流程。
+- Markdown 源码编辑和空白文档创建。
 - 左侧 Markdown 候选行高亮与右侧重复段落提示。
 - 章节正文编辑框按内容高度自动展开。
 

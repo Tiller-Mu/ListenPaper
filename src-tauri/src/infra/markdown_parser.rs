@@ -4,7 +4,7 @@ use uuid::Uuid;
 use crate::{
     domain::{ChapterDraft, ChaptersDraft, SynthesisStatus},
     error::AppResult,
-    infra::{markdown_hash, now_string, source_file_name},
+    infra::{markdown_hash, now_string, path_to_string, source_file_name},
 };
 
 use std::path::Path;
@@ -27,6 +27,12 @@ struct ParagraphCandidate {
     text: String,
 }
 
+struct CandidateLine {
+    ordered_number: Option<u64>,
+    text: String,
+    starts_new_candidate: bool,
+}
+
 enum MarkdownBlock {
     Heading {
         level: HeadingLevel,
@@ -44,19 +50,36 @@ pub fn create_chapters_draft(
     markdown: &str,
     keep_leading_number: bool,
 ) -> AppResult<ChaptersDraft> {
+    let source_file_name = source_file_name(source_path)?;
+    Ok(create_chapters_draft_with_metadata(
+        &path_to_string(source_path),
+        source_file_name,
+        project_name,
+        markdown,
+        keep_leading_number,
+    ))
+}
+
+pub fn create_chapters_draft_with_metadata(
+    source_path: &str,
+    source_file_name: String,
+    project_name: String,
+    markdown: &str,
+    keep_leading_number: bool,
+) -> ChaptersDraft {
     let now = now_string();
-    let extraction_markdown = markdown_for_extraction(source_path, markdown);
+    let extraction_markdown = markdown_for_extraction(Path::new(source_path), markdown);
     let chapters = extract_english_chapters(&extraction_markdown, keep_leading_number, &now);
 
-    Ok(ChaptersDraft {
-        source_path: source_path.to_string_lossy().to_string(),
-        source_file_name: source_file_name(source_path)?,
+    ChaptersDraft {
+        source_path: source_path.to_string(),
+        source_file_name,
         project_name,
         source_markdown_hash: markdown_hash(markdown),
         keep_leading_number,
         updated_at: now,
         chapters,
-    })
+    }
 }
 
 fn markdown_for_extraction(source_path: &Path, markdown: &str) -> String {
@@ -68,7 +91,7 @@ fn markdown_for_extraction(source_path: &Path, markdown: &str) -> String {
     match extension.as_str() {
         "docx" => normalize_imported_markdown(markdown),
         "pdf" => normalize_pdf_markdown_for_extraction(markdown),
-        _ => markdown.to_string(),
+        _ => normalize_manual_markdown_for_extraction(markdown),
     }
 }
 
@@ -371,6 +394,13 @@ fn normalize_pdf_markdown_for_extraction(markdown: &str) -> String {
     collapse_blank_lines(normalized).join("\n")
 }
 
+fn normalize_manual_markdown_for_extraction(markdown: &str) -> String {
+    let normalized = split_logical_lines(markdown)
+        .map(|line| line.trim_start().to_string())
+        .collect();
+    collapse_blank_lines(normalized).join("\n")
+}
+
 fn is_liteparse_page_header(line: &str) -> bool {
     let Some(rest) = line.strip_prefix("--- Page ") else {
         return false;
@@ -639,28 +669,66 @@ pub fn strip_leading_number_marker(paragraph: &str) -> String {
 }
 
 fn paragraph_candidates(paragraph: &str, ordered_number: Option<u64>) -> Vec<ParagraphCandidate> {
-    split_logical_lines(paragraph)
-        .filter_map(|line| paragraph_candidate_from_line(line, ordered_number))
-        .collect()
+    let mut candidates = Vec::new();
+    let mut current: Option<ParagraphCandidate> = None;
+
+    for line in split_logical_lines(paragraph) {
+        let Some(candidate) = paragraph_candidate_from_line(line, ordered_number) else {
+            if let Some(candidate) = current.take() {
+                candidates.push(candidate);
+            }
+            continue;
+        };
+
+        if candidate.starts_new_candidate {
+            if let Some(candidate) = current.take() {
+                candidates.push(candidate);
+            }
+        }
+
+        if let Some(current) = &mut current {
+            current.text.push(' ');
+            current.text.push_str(&candidate.text);
+        } else {
+            current = Some(ParagraphCandidate {
+                ordered_number: candidate.ordered_number,
+                text: candidate.text,
+            });
+        }
+    }
+
+    if let Some(candidate) = current {
+        candidates.push(candidate);
+    }
+
+    candidates
 }
 
-fn paragraph_candidate_from_line(
-    line: &str,
-    ordered_number: Option<u64>,
-) -> Option<ParagraphCandidate> {
+fn paragraph_candidate_from_line(line: &str, ordered_number: Option<u64>) -> Option<CandidateLine> {
     let line = normalize_spaces(&clean_inline_markdown_text(&decode_basic_entities(
         &strip_html_tags(line),
     )));
+    let starts_with_list_marker = has_leading_list_marker(&line);
+    let starts_with_circled_marker = starts_with_circled_number_marker(&line);
     let (line_number, text) = strip_leading_number_marker_with_value(&line);
-    let text = strip_leading_cjk_label(text).trim();
+    let (text, stripped_cjk_label) = strip_leading_cjk_label_with_flag(text);
+    let text = text.trim();
 
-    (!text.is_empty()).then(|| ParagraphCandidate {
+    (!text.is_empty()).then(|| CandidateLine {
         ordered_number: line_number.or(ordered_number),
         text: text.to_string(),
+        starts_new_candidate: starts_with_list_marker
+            || starts_with_circled_marker
+            || line_number.is_some()
+            || stripped_cjk_label,
     })
 }
 
 fn strip_leading_cjk_label(text: &str) -> &str {
+    strip_leading_cjk_label_with_flag(text).0
+}
+
+fn strip_leading_cjk_label_with_flag(text: &str) -> (&str, bool) {
     let text = trim_leading_list_marker(text);
 
     for separator in [':', '：'] {
@@ -672,12 +740,28 @@ fn strip_leading_cjk_label(text: &str) -> &str {
                 && label.chars().count() <= 8
                 && label.chars().any(is_cjk_character)
             {
-                return rest;
+                return (rest, true);
             }
         }
     }
 
-    text
+    (text, false)
+}
+
+fn has_leading_list_marker(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    trimmed.starts_with('•')
+        || trimmed.starts_with('·')
+        || trimmed.starts_with("- ")
+        || trimmed.starts_with("o ")
+}
+
+fn starts_with_circled_number_marker(text: &str) -> bool {
+    text.trim_start()
+        .chars()
+        .next()
+        .and_then(circled_number_value)
+        .is_some()
 }
 
 fn strip_leading_number_marker_with_value(text: &str) -> (Option<u64>, &str) {
@@ -958,6 +1042,74 @@ This paragraph contains E = mc^2 and explains the idea with enough surrounding E
         assert!(draft.chapters[0]
             .content
             .contains("Researchers asked participants to remember pictures"));
+    }
+
+    #[test]
+    fn creates_manual_draft_without_source_path() {
+        let markdown = "Manual notes can contain an English paragraph that should be extracted when the user runs analysis.";
+
+        let draft = create_chapters_draft_with_metadata(
+            "",
+            "Manual Notes".to_string(),
+            "260530_Manual_Notes".to_string(),
+            markdown,
+            false,
+        );
+
+        assert_eq!(draft.source_path, "");
+        assert_eq!(draft.source_file_name, "Manual Notes");
+        assert_eq!(draft.project_name, "260530_Manual_Notes");
+        assert_eq!(draft.chapters.len(), 1);
+    }
+
+    #[test]
+    fn extracts_wrapped_manual_markdown_after_deindenting_source() {
+        let markdown = r#"## 一、东城一模
+
+ ### C 篇（Joint Attention 共同注意）
+
+    ❶ Researchers asked participants to remember pictures and found that when
+    people believed another person was looking at the same picture and doing the
+    same task, they remembered the picture better.
+
+    •   翻译：研究者让参与者记住图片，发现当人们相信另一个人也在看同一张图片并
+        做相同任务时，他们对图片的记忆更好。
+    •   结构分析：主句 Researchers asked... and found [that 宾语从句]。that 宾
+        从中含 when 时间状语从句，when 从句中嵌套 believed (that) another person
+        was looking...宾语从句。they remembered the picture better 是 that 宾从
+        的主句部分。
+
+    ❷ The results showed that people were more accurate when they thought they
+    were working together with a partner, but (people were) faster when they thought
+    they were competing with that partner.
+
+    •   翻译：结果显示，当人们以为自己在与合作者共同工作时更准确，但以为在与对
+        方竞争时（完成任务的）速度更快。
+    •   结构分析：The results showed + that 宾从。宾从为 people were more accurate
+        [when...], but (were) faster [when...]——两个 when 各引导时间状语从句，
+        内嵌 they thought (that)...作 when 从句的宾语。
+
+    ❸ It is important to understand whether online interactions with others
+    influence people's attention.
+
+    •   翻译：去了解线上与他人的互动是否影响人们的注意力是很重要的。
+    •   结构分析：It（形式主语）is important（系表）to understand whether...
+        （真正主语，whether 引导宾语从句）。"#;
+
+        let draft = create_chapters_draft_with_metadata(
+            "",
+            "Manual Notes".to_string(),
+            "260531_Manual_Notes".to_string(),
+            markdown,
+            false,
+        );
+
+        assert_eq!(draft.chapters.len(), 1);
+        assert_eq!(draft.chapters[0].title, "C 篇（Joint Attention 共同注意）");
+        assert_eq!(
+            draft.chapters[0].content,
+            "Researchers asked participants to remember pictures and found that when people believed another person was looking at the same picture and doing the same task, they remembered the picture better.\n\nThe results showed that people were more accurate when they thought they were working together with a partner, but (people were) faster when they thought they were competing with that partner.\n\nIt is important to understand whether online interactions with others influence people's attention."
+        );
     }
 
     #[test]

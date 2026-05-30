@@ -8,9 +8,10 @@ use crate::{
     error::{AppError, AppResult},
     infra::{
         convert_docx_to_markdown, convert_pdf_to_markdown, copy_original_file,
-        create_chapters_draft, create_project_dirs, dated_project_name_from_source, log_info,
-        open_project, path_to_string, project_name_from_source, read_chapters, read_settings,
-        scan_projects, write_chapters, write_markdown, CHAPTERS_FILE, MARKDOWN_FILE, ORIGINAL_DIR,
+        create_chapters_draft, create_chapters_draft_with_metadata, create_project_dirs,
+        dated_project_name_from_source, dated_project_name_from_title, log_info, open_project,
+        path_to_string, project_name_from_source, read_chapters, read_settings, scan_projects,
+        write_chapters, write_markdown, CHAPTERS_FILE, MARKDOWN_FILE, ORIGINAL_DIR,
     },
 };
 
@@ -31,6 +32,42 @@ pub fn scan_history(app: &tauri::AppHandle) -> AppResult<Vec<ProjectSummary>> {
 pub fn open_existing_project(project_dir: String) -> AppResult<ProjectDraft> {
     log_info("project.open", format!("project_dir={project_dir}"));
     open_project(Path::new(&project_dir))
+}
+
+pub fn create_blank_project(app: &tauri::AppHandle, title: String) -> AppResult<ProjectDraft> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err(AppError::InvalidInput("标题不能为空".to_string()));
+    }
+
+    let settings = read_settings(app)?;
+    let project_name = dated_project_name_from_title(title)?;
+    log_info(
+        "project.blank.create.start",
+        format!(
+            "workspace_dir={}; project_name={project_name}",
+            settings.workspace_dir
+        ),
+    );
+
+    let project_dir = create_project_dirs(Path::new(&settings.workspace_dir), &project_name)?;
+    let markdown = "";
+    write_markdown(&project_dir, markdown)?;
+    let mut draft = create_chapters_draft_with_metadata(
+        "",
+        title.to_string(),
+        project_name,
+        markdown,
+        settings.keep_leading_number,
+    );
+    write_chapters(&project_dir, &mut draft)?;
+
+    let project = open_project(&project_dir)?;
+    log_info(
+        "project.blank.create.success",
+        format!("project_dir={}", project.summary.project_dir),
+    );
+    Ok(project)
 }
 
 pub fn delete_project(app: &tauri::AppHandle, project_dir: String) -> AppResult<()> {
@@ -182,7 +219,10 @@ fn convert_source_to_markdown(source_path: &Path) -> AppResult<String> {
     }
 }
 
-fn resolve_workspace_project_dir(workspace_dir: &Path, project_dir: &Path) -> AppResult<PathBuf> {
+pub(crate) fn resolve_workspace_project_dir(
+    workspace_dir: &Path,
+    project_dir: &Path,
+) -> AppResult<PathBuf> {
     if !project_dir.is_dir() {
         return Err(AppError::ProjectNotFound(project_dir.to_path_buf()));
     }
