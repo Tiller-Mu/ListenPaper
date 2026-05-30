@@ -5,13 +5,13 @@ use std::{
 
 use chrono::Utc;
 use sha2::{Digest, Sha256};
-use tauri::Manager;
 
 use crate::{
     domain::{AppSettings, ChaptersDraft, ProjectDraft, ProjectSummary},
     error::{AppError, AppResult},
 };
 
+pub const PORTABLE_DATA_DIR: &str = "data";
 pub const SETTINGS_FILE: &str = "settings.json";
 pub const PROJECTS_DIR: &str = "projects";
 pub const ORIGINAL_DIR: &str = "original";
@@ -19,14 +19,21 @@ pub const AUDIO_DIR: &str = "audio";
 pub const MARKDOWN_FILE: &str = "document.md";
 pub const CHAPTERS_FILE: &str = "chapters.json";
 
-pub fn app_data_dir(app: &tauri::AppHandle) -> AppResult<PathBuf> {
-    app.path()
-        .app_data_dir()
-        .map_err(|error| AppError::AppDir(error.to_string()))
+pub fn app_data_dir(_app: &tauri::AppHandle) -> AppResult<PathBuf> {
+    portable_data_dir()
 }
 
-pub fn default_workspace_dir(app: &tauri::AppHandle) -> AppResult<PathBuf> {
-    Ok(app_data_dir(app)?.join(PROJECTS_DIR))
+pub fn portable_data_dir() -> AppResult<PathBuf> {
+    let exe_path = std::env::current_exe().map_err(|error| AppError::AppDir(error.to_string()))?;
+    let app_dir = exe_path
+        .parent()
+        .ok_or_else(|| AppError::AppDir("无法确定应用程序所在目录".to_string()))?;
+
+    Ok(app_dir.join(PORTABLE_DATA_DIR))
+}
+
+pub fn default_workspace_dir(_app: &tauri::AppHandle) -> AppResult<PathBuf> {
+    Ok(portable_data_dir()?.join(PROJECTS_DIR))
 }
 
 pub fn ensure_dir(path: &Path) -> AppResult<()> {

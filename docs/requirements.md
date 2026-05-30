@@ -33,10 +33,10 @@ ListenPaper 是一个桌面端英文语音稿生成工具。它面向论文、�
 
 DOCX 转 Markdown：
 
-- 第一选择：`dm2xcod` Rust crate。
-- 选择理由：它是 Rust 原生 DOCX to Markdown 转换器，基于 `rs_docx`，支持标题、列表、表格、图片处理等常见 DOCX 结构。
+- 第一选择：`office_oxide` Rust crate。
+- 选择理由：用 `D:\测试目录\文档\中考一模CD.docx` 实测后，它能输出标准 Markdown 标题和列表，且无 HTML 标签、Word 项目符号残留。
 - 第一版图片可以跳过，只保留文本和标题结构。
-- 如果后续发现特定 DOCX 的标题样式识别不稳定，再补一个简单的 Word 样式兜底规则。
+- 如果后续发现特定 DOCX 的标题样式识别不稳定，再补轻量 Markdown 归一化规则。
 
 PDF 转 Markdown：
 
@@ -47,13 +47,14 @@ PDF 转 Markdown：
 
 参考：
 
-- `dm2xcod` docs.rs: https://docs.rs/dm2xcod/latest/dm2xcod/
+- `office_oxide` docs.rs: https://docs.rs/office_oxide/latest/office_oxide/
 - `pdf_text_extract` docs.rs: https://docs.rs/pdf-text-extract/latest/index.html
 
 ### 2.4 Markdown 分组
 
 - 只按 Markdown 标题分组。
 - 支持标题层级：`#`、`##`、`###`。
+- Markdown 结构解析使用 Rust crate `pulldown-cmark`，不手写标题、段落、加粗、列表等 Markdown 语法解析。
 - 标题下方直到下一个同级或更高级标题之间的段落归入当前章节。
 - 没有标题的段落归入 `Untitled`。
 - 自动分组只是草稿，最终以用户在右栏确认和编辑的章节为准。
@@ -91,12 +92,29 @@ This is an English paragraph.
 
 ## 3. 项目目录规范
 
-应用维护一个本地工作区目录。每个导入文档生成一个项目目录，目录名使用用户选择文件名去掉扩展名后的名称。
+应用维护一个本地工作区目录。默认工作区位于应用可执行文件所在目录的 `data/projects/` 下，符合绿色软件的便携目录结构。每个导入文档生成一个项目目录，目录名使用用户选择文件名去掉扩展名后的名称。
 
 示例：
 
 ```text
-app-data/
+应用目录/
+  data/
+    settings.json
+    projects/
+      Transformer/
+        original/
+          Transformer.pdf
+        document.md
+        chapters.json
+        audio/
+          001_Introduction.mp3
+          002_Method.mp3
+```
+
+简化表示：
+
+```text
+data/projects/
   Transformer/
     original/
       Transformer.pdf
@@ -165,11 +183,12 @@ audio/
 
 应用设置可以直接保存为明文 JSON。第一版不做系统密钥存储。
 
-建议保存位置：
+默认保存位置：
 
 ```text
-app-data/
-  settings.json
+应用目录/
+  data/
+    settings.json
 ```
 
 设置内容包括：
@@ -289,7 +308,7 @@ MVP 暂不处理：
 
 ## 9. 已确认技术决策
 
-- DOCX 转 Markdown：优先使用 Rust crate `dm2xcod`。
+- DOCX 转 Markdown：优先使用 Rust crate `office_oxide`。
 - PDF 转 Markdown：优先使用 Rust crate `pdf_text_extract`。
 - Edge TTS：桌面端 Rust 后端直接调用，不走外部 Python 进程。
 - Azure 与讯飞：第一版只预留配置字段，不实现实际合成。

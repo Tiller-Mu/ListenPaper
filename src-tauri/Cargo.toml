@@ -22,6 +22,7 @@ thiserror = "2"
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 sha2 = "0.10"
-dm2xcod = "0.3"
+office_oxide = "0.1"
+pulldown-cmark = "0.13"
 pdf-text-extract = "0.2"
 msedge-tts = "0.3"

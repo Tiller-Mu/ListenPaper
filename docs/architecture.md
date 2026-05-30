@@ -6,7 +6,7 @@ ListenPaper 第一版采用 Tauri + Rust + Web 前端架构。Rust 后端负责�
 
 设计目标：
 
-- 本地优先：所有项目数据落在本地工作区目录。
+- 绿色软件优先：默认配置和项目数据落在应用可执行文件所在目录的 `data/` 下。
 - 单文件流程优先：一次只处理一个 DOCX 或 PDF。
 - 草稿优先：自动解析只生成初稿，最终内容以用户编辑的 `chapters.json` 为准。
 - 引擎可扩展：第一版只实现 Edge TTS，但保留 Azure、讯飞等引擎配置和接口扩展点。
@@ -118,9 +118,9 @@ Tauri command 统一放在 `commands.rs`，只做薄封装：
 基础设施层包装第三方库和系统能力：
 
 - `fs_store.rs`：工作区目录、项目目录、文件读写、文件名清洗。
-- `docx_converter.rs`：基于 `dm2xcod` 转 Markdown。
+- `docx_converter.rs`：基于 `office_oxide` 转 Markdown。
 - `pdf_converter.rs`：基于 `pdf_text_extract` 转 Markdown。
-- `markdown_parser.rs`：标题分组、英文段落过滤、开头序号处理。
+- `markdown_parser.rs`：基于 `pulldown-cmark` 解析 Markdown 标题/段落，业务层做英文段落过滤和开头序号处理。
 - `edge_tts.rs`：基于 `msedge-tts` 获取音色和合成音频。
 - `audio_writer.rs`：音频字节写入、重名处理、扩展名处理。
 
@@ -258,14 +258,17 @@ MVP 可以先做同步 command，等真实合成耗时确认后再改成任务�
 
 ```text
 app-data/
-  settings.json
-  Transformer/
-    original/
-      Transformer.pdf
-    document.md
-    chapters.json
-    audio/
-      001_Introduction.mp3
+应用目录/
+  data/
+    settings.json
+    projects/
+      Transformer/
+        original/
+          Transformer.pdf
+        document.md
+        chapters.json
+        audio/
+          001_Introduction.mp3
 ```
 
 扫描规则：
@@ -301,7 +304,7 @@ import_document
 
 DOCX：
 
-- 使用 `dm2xcod`。
+- 使用 `office_oxide`。
 - 第一版跳过图片。
 - 重点保留标题、段落、列表文本。
 
