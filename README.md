@@ -1,33 +1,121 @@
 # ListenPaper
 
-## 变更记录
+ListenPaper 是一个面向学生听力练习的小工具。学生导入 DOCX 格式的英语试卷后，应用会自动提取英文原文，生成可编辑的听力稿章节，并通过本地桌面端合成为语音，方便反复听、跟读和整理错题材料。
 
-### 2026-05-31
+项目采用 Tauri + Rust + Vite + TypeScript 构建，优先保持绿色便携：配置、项目数据和日志都放在应用目录内，不写入系统 AppData。
 
-- 状态栏右侧默认显示 `Copyright@Tiller.Msk@gmail.com`，处理进度结束后自动恢复。
-- 设置页试听按钮支持播放/停止切换，保存设置后自动关闭设置页。
-- 已合成音频的章节会在状态位显示播放/停止按钮，复用项目音频路径播放本地音频。
-- Markdown 源码模式恢复已提取段落高亮，编辑时同步刷新匹配提示。
-- Markdown 预览/源码切换改为只刷新 Markdown 内容区，不重建右侧章节面板；切换时保留右侧章节滚动位置，并按比例恢复 Markdown 自身滚动位置。
-- 手工粘贴的 Markdown 在自动分析前会做提取专用去缩进，并合并连续英文换行，避免 4 空格缩进被当成代码块导致无法提取；前端预览同样不把 4 空格缩进当作代码块，保留 ``` 代码块语法。
-- 源码高亮按连续英文候选段匹配，换行不打断候选段，空行、新编号或短中文标签会开启新的候选段。
-- 自动分析保留段首编号时，会把 `❶`、`⓫`、`①`、`㉑` 等圈号编号规范成 `1.`、`11.`、`21.` 这类普通文本编号，方便 TTS 朗读。
-- 设置增加“生成草稿时把章节标题加入正文开头”，默认关闭；开启后导入、重新提取或自动分析生成草稿时，会把章节标题加到正文最前面并补句号。
-- 章节列表样式微调：章节标题加粗，单章合成按钮缩小，未合成状态更醒目，章节卡片边界更清晰。
-- `save_markdown` 写入前复用当前工作区项目边界校验，只允许保存有效项目的 `document.md`。
+## 主要功能
 
-### 2026-05-30
+- 导入 DOCX 试卷并转换为 Markdown。
+- 自动识别英文段落，过滤翻译、结构分析等中文说明。
+- 按 Markdown 标题生成待合成章节，支持手动编辑、重命名、排序和删除。
+- 支持新建空白 Markdown 文档，粘贴文本后自动分析。
+- 辅助支持文字版 PDF 导入，使用 LiteParse + vendored PDFium；PDF 解析效果仍依赖原文件结构，暂不支持扫描版 PDF OCR。
+- 使用 Edge TTS 合成单章或全部章节音频。
+- 已合成章节可直接播放或停止。
+- Markdown 源码和预览都会高亮已经进入右侧章节的段落，便于人工校对。
+- 本地日志写入 `logs/YYYY-MM-DD.log`，并同步输出到控制台。
 
-- 历史项目卡片增加重新提取正文入口，可从原始文件重新生成 Markdown 并重建待合成章节；重新提取非当前项目时只刷新历史，不切换当前编辑项目。
-- Markdown 面板的“重新生成”改为“自动分析”，只根据当前 Markdown 重建章节。
-- Markdown 源码模式支持直接编辑并自动保存；自动分析前会先保存当前源码，再重建章节草稿。
-- Markdown 面板支持新建空白文档，输入标题后创建 `yymmdd_标题` 项目并切到源码模式，方便手动粘贴文本；无原文件项目不显示重新提取正文入口。
-- 历史项目卡片增加右侧叉号删除入口，删除前使用原生确认对话框；后端只允许删除当前工作区一级有效项目目录，并写入删除日志。
-- PDF 解析切换为 LiteParse + vendored PDFium，关闭 OCR，仅处理文字版 PDF。
-- PDFium 构建和运行文件固定放在 `lib/pdfium/`，构建时复制 `pdfium.dll` 到目标可执行文件同级目录。
-- 英文段落提取改为按 CR/LF 候选行判断：清理 Markdown 强调符，剥离数字编号和短中文标签后，按 ASCII 占比、英文长度和中文数量过滤，避免翻译或分析片段误入右侧章节。
-- Markdown 预览和源码会按候选行严格匹配并实时高亮已进入右侧章节的段落，手动编辑章节内容时同步刷新。
-- 右侧章节中重复段落会用红色高亮提示，便于人工整理待合成内容。
-- 右侧章节正文编辑框按真实内容高度自动展开，不出现内部滚动条。
-- 本地日志继续写入 `logs/YYYY-MM-DD.log`，同时同步输出到控制台。
-- 项目协作约定补充：代码格式以对应语言和工具链的 fmt、lint 结果为准。
+## 本地数据结构
+
+绿色版运行时默认结构如下：
+
+```text
+应用目录/
+  ListenPaper.exe
+  pdfium.dll
+  settings.json
+  data/
+    260530_试卷名/
+      original/
+        试卷.docx
+      document.md
+      chapters.json
+      audio/
+        001_Chapter.mp3
+  logs/
+    2026-05-30.log
+```
+
+`settings.json`、`data/`、`logs/` 和 `release/` 都属于本地运行或构建产物，不进入 Git 管理。
+
+## 开发环境
+
+需要安装：
+
+- Node.js 与 pnpm
+- Rust stable
+- Windows 桌面环境
+
+本项目使用 pnpm，不使用 npm。
+
+```powershell
+pnpm install
+pnpm run dev
+```
+
+Tauri 开发运行：
+
+```powershell
+pnpm tauri dev
+```
+
+## 构建
+
+前端构建：
+
+```powershell
+pnpm run build
+```
+
+绿色版 release 可执行文件：
+
+```powershell
+pnpm tauri build
+```
+
+项目已将 PDFium 放在 `lib/pdfium/`，Cargo 配置会使用该目录下的 include/lib 文件，构建脚本会把 `lib/pdfium/bin/pdfium.dll` 复制到目标可执行文件同级目录。
+
+本地打绿色包：
+
+```powershell
+pnpm tauri build
+pnpm run package:portable -Version v0.1.0 -Configuration release
+```
+
+产物会生成在 `release/ListenPaper-v0.1.0-windows-portable.zip`。
+
+## 自动发布
+
+推送 `v*` 格式的 Git tag 后，GitHub Actions 会在 Windows runner 上自动编译 release 版本，并发布绿色版 zip 到 GitHub Release。
+
+```powershell
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+发布产物只包含绿色版运行所需文件和许可证文件，不生成安装包。
+
+## 验证
+
+常用检查命令：
+
+```powershell
+cargo nextest run
+cargo test
+pnpm run type-check
+pnpm run build
+```
+
+Rust 代码格式以 `cargo fmt` 为准；其他语言代码格式以对应 fmt/lint 工具输出为准。
+
+## 文档
+
+- [需求文档](docs/requirements.md)
+- [架构设计](docs/architecture.md)
+
+## 许可证
+
+本项目以 MIT 协议开源，详见 [LICENSE](LICENSE)。
+
+`lib/pdfium/` 中 vendored PDFium 相关文件遵循其自身许可证，详见 [lib/pdfium/LICENSE](lib/pdfium/LICENSE)。

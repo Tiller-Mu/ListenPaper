@@ -1,6 +1,7 @@
 {
   "name": "listenpaper",
   "version": "0.1.0",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.4.0",
@@ -8,6 +9,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
+    "type-check": "tsc --noEmit",
+    "package:portable": "pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/package-portable.ps1",
     "tauri": "tauri"
   },
   "dependencies": {

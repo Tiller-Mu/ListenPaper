@@ -12,6 +12,14 @@ src-tauri/target/
 # Tauri bundles
 src-tauri/gen/
 
+# Local runtime state
+/settings.json
+/data/
+/logs/
+
+# Release artifacts
+/release/
+
 # Logs
 *.log
 npm-debug.log*

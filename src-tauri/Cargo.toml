@@ -3,6 +3,7 @@ name = "listenpaper"
 version = "0.1.0"
 description = "Extract English paragraphs from PDF and DOCX files, then convert them to audio."
 authors = ["ListenPaper Contributors"]
+license = "MIT"
 edition = "2021"
 
 [lib]
